@@ -73,6 +73,10 @@ python -m author_persona_skill plan 小说.txt --budget 150000
 python -m author_persona_skill prepare 小说.txt --author 作者名 --title 作品名 \
     --output-prompt prompt.txt --output-json prep.json
 
+# 长篇：人物多、篇幅大时放大候选池（证据菜单与脱敏守望名单同步扩容）
+python -m author_persona_skill prepare 长篇小说.txt --max-evidence 100 \
+    --max-speakers 20 --max-bracket-terms 30 --output-json prep.json
+
 # Step 2：由 Agent 把 prompt.txt 提交给 LLM，保存完整响应
 
 # Step 3：解析、校验与渲染
@@ -99,6 +103,12 @@ prepare_result = prepare_analysis(
         "allow_author_identity": False,
         "include_raw_evidence": False,
         "sample_budget_chars": 150000,
+        # 候选池规模：默认值即 11.0.0 的固定值，长篇按需放大。
+        # 证据池是模型唯一可引用的引文菜单，专名池是脱敏反向校验的守望名单
+        # —— 池子多大，脱敏保证就有多大。
+        "max_evidence": 28,        # 证据锚点池上限；长篇可提到 80–120
+        "max_speakers": 3,         # 守望名单收录的高频说话人数；人物众多应提高
+        "max_bracket_terms": 5,    # 守望名单收录的《》世界观词数
     },
 )
 ```

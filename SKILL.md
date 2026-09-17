@@ -115,6 +115,12 @@ prepare_result = prepare_analysis(
         "allow_author_identity": False,
         "include_raw_evidence": False,
         "sample_budget_chars": 150000,
+        # 候选池规模：默认值即 11.0.0 的固定值，长篇按需放大。
+        # 证据池是模型唯一可引用的引文菜单，专名池是脱敏反向校验的守望名单
+        # —— 池子多大，脱敏保证就有多大。
+        "max_evidence": 28,        # 证据锚点池上限；长篇可提到 80–120
+        "max_speakers": 3,         # 守望名单收录的高频说话人数；人物众多应提高
+        "max_bracket_terms": 5,    # 守望名单收录的《》世界观词数
     },
 )
 ```
@@ -210,6 +216,8 @@ python -m author_persona_skill analyze 小说.txt [--json]          # 纯定量�
 python -m author_persona_skill plan 小说.txt --budget 150000      # 章节索引与五时期阅读计划
 python -m author_persona_skill prepare 小说.txt --author 作者名 --title 作品名 --budget 150000 \
     --output-prompt prompt.txt --output-json prep.json            # Step 1
+python -m author_persona_skill prepare 长篇小说.txt --max-evidence 100 \
+    --max-speakers 20 --max-bracket-terms 30 --output-json prep.json  # 长篇：放大候选池
 python -m author_persona_skill finalize --prepare-json prep.json --response-file response.txt \
     --output-dir ./output [--base-name 报告名] [--trial-file 试写.txt] \
     [--scene-type battle] [--repair-prompt-out 修复.txt]             # Step 3；校验失败生成 *_rejected.md

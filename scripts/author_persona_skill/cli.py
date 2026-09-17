@@ -39,6 +39,12 @@ def main(argv=None) -> int:
     p_prepare.add_argument("--title", default="", help="作品标题")
     p_prepare.add_argument("--budget", type=int, default=150000,
                            help="采样预算（软目标：受「每时期至少保留 2 章」硬下限约束，实际采样可能超出，默认: 150000）")
+    p_prepare.add_argument("--max-evidence", type=int, default=28,
+                           help="候选证据锚点池上限，按五时期轮流分配（默认: 28；长篇可提到 80–120）")
+    p_prepare.add_argument("--max-speakers", type=int, default=3,
+                           help="脱敏专名池收录的高频说话人上限（默认: 3；人物众多的长篇应提高）")
+    p_prepare.add_argument("--max-bracket-terms", type=int, default=5,
+                           help="脱敏专名池收录的《》世界观词上限（默认: 5）")
     p_prepare.add_argument("--generate-system-prompt", action="store_true",
                            help="标记本次分析需生成作家分身系统提示词（由 finalize 阶段产出）")
     p_prepare.add_argument("--allow-author-identity", action="store_true",
@@ -100,6 +106,9 @@ def _main_command(args) -> int:
             work_title=args.title,
             options={
                 "sample_budget_chars": args.budget,
+                "max_evidence": getattr(args, "max_evidence", 28),
+                "max_speakers": getattr(args, "max_speakers", 3),
+                "max_bracket_terms": getattr(args, "max_bracket_terms", 5),
                 "include_raw_evidence": getattr(args, "include_raw_evidence", False),
                 "generate_system_prompt": getattr(args, "generate_system_prompt", False),
                 "allow_author_identity": getattr(args, "allow_author_identity", False),

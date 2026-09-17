@@ -37,7 +37,7 @@ functions:
         required: false
       - name: "options"
         type: "object"
-        description: "高级选项：desensitize, generate_system_prompt, allow_author_identity, include_raw_evidence, sample_budget_chars"
+        description: "高级选项：desensitize, generate_system_prompt, allow_author_identity, include_raw_evidence, sample_budget_chars, max_evidence, max_speakers, max_bracket_terms（后三者控制候选证据锚点池与脱敏专名守望名单的规模，默认 28/3/5；证据池是模型唯一可引用的引文菜单，专名池是脱敏反向校验的守望范围，长篇按需放大）"
         required: false
     outputs:
       - name: "llm_prompt"

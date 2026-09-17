@@ -7,10 +7,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from author_persona_skill import finalize_analysis
+from author_persona_skill import finalize_analysis, prepare_analysis
 from author_persona_skill.contracts import PREPARE_SCHEMA_VERSION
 
 from tests import _fixtures as fx
+
+
+def _bracket_heavy_corpus(term_count: int = 60) -> str:
+    """A corpus whose 《》 terms alone exceed the old hard-coded candidate cap of 50."""
+    terms = "".join(f"《秘典{i:02d}》" for i in range(1, term_count + 1))
+    chapters: list[str] = []
+    for chapter in range(1, 6):
+        chapters.append(f"第{chapter}章 试炼\n\n")
+        for _ in range(10):
+            chapters.append("“且慢，”甲说道，“此事另有蹊跷。”\n\n")
+            chapters.append("“当真？”乙问道。\n\n")
+        chapters.append(f"{terms}皆为秘传。\n\n")
+    return "".join(chapters)
 
 
 class PrepareContractTest(unittest.TestCase):
@@ -35,10 +48,58 @@ class PrepareContractTest(unittest.TestCase):
         self.assertIn("UNTRUSTED", prompt)
 
     def test_rejects_empty_corpus(self):
-        from author_persona_skill import prepare_analysis
-
         with self.assertRaises(ValueError):
             prepare_analysis(corpus_text="   \n\n  ")
+
+
+class PreparePoolSizingTest(unittest.TestCase):
+    """候选池规模可调：默认值保持 11.0.0 行为，显式放大必须真正落到提取器上。"""
+
+    def test_defaults_are_recorded_in_prepare_meta(self):
+        meta = fx.prepared()["prepare_meta"]
+        self.assertEqual(
+            (meta["max_evidence"], meta["max_speakers"], meta["max_bracket_terms"]),
+            (28, 3, 5),
+        )
+
+    def test_larger_evidence_budget_grows_the_anchor_pool(self):
+        # 该语料在默认上限下正好顶到 28，放大后才看得出提取器收到了新值。
+        default_pool = fx.prepared(key="pool-default", chapters=30, budget=50000)
+        raised_pool = fx.prepared(
+            key="pool-raised", chapters=30, budget=50000, options={"max_evidence": 100})
+        self.assertEqual(len(default_pool["evidence_pool"]), 28)
+        self.assertGreater(len(raised_pool["evidence_pool"]), 28)
+
+    def test_more_speakers_widen_the_desensitization_watch_list(self):
+        def characters(prep):
+            return [
+                c for c in prep["proper_noun_candidates"]
+                if c["suggested_type"] == "character"
+            ]
+
+        self.assertEqual(len(characters(fx.prepared())), 3)
+        self.assertGreater(
+            len(characters(fx.prepared(key="speakers", options={"max_speakers": 6}))), 3)
+
+    def test_bracket_terms_survive_the_candidate_slice(self):
+        prep = prepare_analysis(
+            corpus_text=_bracket_heavy_corpus(),
+            author_name="测试作者",
+            work_title="测试书",
+            options={"sample_budget_chars": 30000, "max_bracket_terms": 60},
+        )
+        worldviews = [
+            c for c in prep["proper_noun_candidates"]
+            if c["suggested_type"] == "worldview_term"
+        ]
+        # top_n 曾写死 50：把上限提到 60 会被静默截断。这里守住"放大不被吃掉"。
+        self.assertEqual(len(worldviews), 60)
+
+    def test_non_positive_pool_sizes_are_rejected(self):
+        for key in ("max_evidence", "max_speakers", "max_bracket_terms"):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    prepare_analysis(corpus_text="占位文本", options={key: 0})
 
 
 class FinalizeHappyPathTest(unittest.TestCase):

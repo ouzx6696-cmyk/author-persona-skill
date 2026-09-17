@@ -179,6 +179,17 @@ def prepare_analysis(
     sample_budget_chars = opts.get("sample_budget_chars", 150000)
     if not isinstance(sample_budget_chars, int) or sample_budget_chars <= 0:
         raise ValueError("sample_budget_chars 必须为正整数。")
+    # 候选池规模。默认值等于 11.0.0 的写死值，显式传入即可放大：
+    # 证据池是模型唯一可引用的引文菜单，专名池是脱敏反向校验的守望名单，
+    # 后者只守住池内条目 —— 池子多大，脱敏保证就有多大。
+    max_evidence = opts.get("max_evidence", 28)
+    max_speakers = opts.get("max_speakers", 3)
+    max_bracket_terms = opts.get("max_bracket_terms", 5)
+    for _key, _val in (("max_evidence", max_evidence),
+                       ("max_speakers", max_speakers),
+                       ("max_bracket_terms", max_bracket_terms)):
+        if not isinstance(_val, int) or _val <= 0:
+            raise ValueError(f"{_key} 必须为正整数。")
 
     # 1. Load raw text.
     if corpus_path:
@@ -236,7 +247,7 @@ def prepare_analysis(
         for chapter in sorted(plan["sampled_chapters"], key=lambda c: c.get("start", 0))
     ]
     evidence_pool = extract_candidate_evidence_pool(
-        chunks, max_items=28, era_map=era_map, era_id_map=era_id_map)
+        chunks, max_items=max_evidence, era_map=era_map, era_id_map=era_id_map)
     chunk_offsets = build_chunk_offsets(chunks)
     evidence_store_ids = build_evidence_store(evidence_pool, chunks, chunk_offsets, era_spans)
     era_excerpts = _build_era_excerpts(chunks, era_map)
@@ -247,9 +258,12 @@ def prepare_analysis(
     dialogue_info = quant_features.get("dialogue_features", {})
     proper_nouns = extract_proper_noun_candidates(
         working_text,
-        top_n=50,
+        # top_n 必须容得下作者/书名 + 说话人 + 《》词，否则调用方放大上限会被它截断
+        top_n=max(50, max_speakers + max_bracket_terms + 2),
         author_name=author_name,
         work_title=work_title,
+        max_speakers=max_speakers,
+        max_bracket_terms=max_bracket_terms,
         speakers=dialogue_info.get("high_confidence_speakers", []),
     )
     dialogue_candidates = {
@@ -281,6 +295,9 @@ def prepare_analysis(
         "generate_system_prompt": generate_system_prompt,
         "allow_author_identity": allow_author_identity,
         "include_raw_evidence": include_raw_evidence,
+        "max_evidence": max_evidence,
+        "max_speakers": max_speakers,
+        "max_bracket_terms": max_bracket_terms,
         "noise_ratio": noise_ratio,
         "noise_ratio_pct": noise_stats["noise_ratio_pct"],
         "sample_range_desc": plan["sample_range_desc"],

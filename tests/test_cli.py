@@ -68,6 +68,20 @@ class CliTest(unittest.TestCase):
         self.assertTrue((out_dir / "CLI报告.md").is_file())
         self.assertTrue((out_dir / "CLI报告.json").is_file())
 
+    def test_prepare_pool_flags_reach_prepare_meta(self):
+        prep_json = self.dir / "prep_pool.json"
+        code, out = self._run([
+            "prepare", str(self.corpus), "--budget", "30000",
+            "--max-evidence", "60", "--max-speakers", "8", "--max-bracket-terms", "12",
+            "--output-json", str(prep_json),
+        ])
+        self.assertEqual(code, 0, out)
+        meta = json.loads(prep_json.read_text(encoding="utf-8"))["prepare_meta"]
+        self.assertEqual(
+            (meta["max_evidence"], meta["max_speakers"], meta["max_bracket_terms"]),
+            (60, 8, 12),
+        )
+
     def test_finalize_rejection_exits_one_and_writes_rejected(self):
         prep_json = self.dir / "prep.json"
         self._run(["prepare", str(self.corpus), "--budget", "30000", "--output-json", str(prep_json)])
