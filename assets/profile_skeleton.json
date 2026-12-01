@@ -1,0 +1,167 @@
+{
+  "schema_version": "13.0",
+  "contract": {
+    "positioning": "题材系别 + 叙事基调定位（>=8字）",
+    "reader_promise": "作者与读者的体验契约：每章/每场最低交付什么回报（>=12字）",
+    "narrative_voice": "镜头距离、叙述者介入度与语言温度（>=12字）",
+    "anti_style": [
+      "禁写项1：从低密度或稳定缺席项反推（>=6字）",
+      "禁写项2：从叙述/描写习惯反推（>=6字）"
+    ]
+  },
+  "prose_texture": {
+    "lexical_register": "书面语/半文言虚词/口语词/四字格的混搭比例与典型用词特征（>=25字）",
+    "syntactic_habits": "长句分句走势、倒装或补刀语序、修饰语位置与连接词癖好（>=25字）",
+    "narratorial_stance": "叙述者的情绪温度、介入距离、幽默/反讽或冷峻克制立场（>=25字）",
+    "imagery_palette": "感官通道偏好与喻体取象光谱（>=20字）",
+    "register_axes": {
+      "colloquial_vs_literary": {
+        "score": 2,
+        "anchor": "市井口语(1)到书面文言(5)的文本锚定依据（>=8字）"
+      },
+      "concrete_vs_abstract": {
+        "score": 1,
+        "anchor": "白描物象(1)到抽象阐释(5)的文本锚定依据（>=8字）"
+      },
+      "camera_vs_intrusive": {
+        "score": 2,
+        "anchor": "镜头隐身(1)到叙述介入(5)的文本锚定依据（>=8字）"
+      },
+      "elliptical_vs_elaborate": {
+        "score": 2,
+        "anchor": "压缩留白(1)到绵密铺陈(5)的文本锚定依据（>=8字）"
+      },
+      "restrained_vs_expressive": {
+        "score": 1,
+        "anchor": "冷峻克制(1)到浓烈外放(5)的文本锚定依据（>=8字）"
+      }
+    }
+  },
+  "rhythm_diagnosis": {
+    "sentence_cadence": "命名型总起句 + 数值并列 + 机制共振 + 阅读效果（>=50字，建议120-250字）",
+    "paragraph_breathing": "命名型总起句 + 段落长度与换行节奏因果分析（>=50字）",
+    "dialogue_ecology": "命名型总起句 + 对话占比、无标签裸对白与标签分布机制分析（>=50字）",
+    "punctuation_valve": "命名型总起句 + 逗号/句号/情绪标点/省略号/破折号功能分工分析（>=50字）",
+    "narration_and_description": "命名型总起句 + 纯叙述视角、动作心理比与感官驱动机制分析（>=50字）",
+    "rhetoric_and_evolution": "命名型总起句 + 修辞引擎与跨时期演变量稳定性分析（>=50字）"
+  },
+  "style_anchors": [
+    {
+      "id": "SA1",
+      "scene_mode": "daily",
+      "title": "日常场景综合锚点示例",
+      "scenario": "全新非原著中性日常场景设定（>=8字）",
+      "passage": "此处编写200-600字完整连贯的全新场景正文，须真实体现该作家的用词语域、句法微习惯、叙述立场、段落节奏与对白神态，且严禁出现原著专名或复制原著语句。",
+      "self_calibration_note": "说明本段如何兑现 prose_texture、五轴语域与反面美学禁写边界（>=20字）"
+    },
+    {
+      "id": "SA2",
+      "scene_mode": "conflict",
+      "title": "冲突场景综合锚点示例",
+      "scenario": "全新非原著中性高压冲突场景设定（>=8字）",
+      "passage": "此处编写200-600字完整连贯的高压冲突或博弈场景正文，体现 scene_grammar.conflict 的切档变化、动作外化与收束余味，严禁复制原著或使用原著专名。",
+      "self_calibration_note": "说明本段如何在高压场景下切换节奏并保持作者独特声腔（>=20字）"
+    }
+  ],
+  "craft_cards": [
+    {
+      "id": "C01",
+      "name": "具体行文机制名称（勿用通用词）",
+      "mechanism": "一句或一段话说明句段/标点/对白/语域操作机理及阅读效果（>=15字）",
+      "serves_contract": "服务 L1 读者契约中的哪条具体体验（>=8字）",
+      "trigger": "写作时何时触发（可当场判断的信号，>=6字）",
+      "protocol": [
+        "步骤1：具体句法/段落/标点/用词操作（>=6字）",
+        "步骤2：具体承接或约束操作（>=6字）",
+        "步骤3：具体收束或限制操作（>=6字）"
+      ],
+      "failure_mode": {
+        "forbidden_scene": "禁用场景（>=4字）",
+        "degradation_cause": "退化成因（>=6字）",
+        "mitigation": "规避动作（>=6字）"
+      },
+      "metric_anchors": [
+        "sentence_cadence.short_sent_ratio",
+        "prose_texture_signals.four_char_phrase_density"
+      ],
+      "evidence_refs": [
+        {
+          "window_id": "W01",
+          "quote": "6-80字语料原文短引（各卡之间不可重复引用同一条）",
+          "era_id": "ERA_1",
+          "note": "说明该句如何体现本卡机制（>=8字）"
+        },
+        {
+          "window_id": "W06",
+          "quote": "6-80字跨时期另一窗口原文短引（全书卡片合计需覆盖>=3个时期）",
+          "era_id": "ERA_4",
+          "note": "说明该句如何跨期复现本卡机制（>=8字）"
+        }
+      ],
+      "isomorphic_demo": {
+        "scenario": "全新非原著中性场景（>=6字）",
+        "positive": "严格遵循本卡机制现场合成的正面示范文本（>=40字）",
+        "negative": "踩中本卡 failure_mode 的真实退化反例文本（>=25字）",
+        "contrast_note": "指明正例好在哪里、反例错在哪一步（>=15字）"
+      },
+      "transferability": "high",
+      "confidence": "high"
+    }
+  ],
+  "narrative_mind": {
+    "attention_order": "进入场景时镜头最先落点（>=20字）",
+    "info_control": "信息释放节奏与留白机制（>=20字）",
+    "conflict_escalation": "压力阶梯式加码路径（>=20字）",
+    "cost_management": "行动或胜利的代价兑现方式（>=20字）",
+    "closure": "场景或章末收束定格方式（>=20字）",
+    "long_arc": "长线伏笔回收周期与跨期变化，建议引用 [W01] 与 [W07] 等窗口锚点（>=20字）",
+    "adaptation_boundary": "适合与不适合迁移的题材边界（>=20字）"
+  },
+  "scene_grammar": {
+    "daily": {
+      "rhythm_shift": "日常推进时的句段变化",
+      "dialogue_shift": "日常对白比重与标签用法",
+      "focus": "描写重心",
+      "avoid": "禁用写法"
+    },
+    "dialogue": {
+      "rhythm_shift": "对白博弈时的句段变化",
+      "dialogue_shift": "无标签比例与轮次长度",
+      "focus": "描写重心",
+      "avoid": "禁用写法"
+    },
+    "conflict": {
+      "rhythm_shift": "高压冲突时的句段变化",
+      "dialogue_shift": "冲突台词与标签切分",
+      "focus": "描写重心",
+      "avoid": "禁用写法"
+    },
+    "emotion": {
+      "rhythm_shift": "情感或抉择时的句段变化",
+      "dialogue_shift": "停顿与对白留白策略",
+      "focus": "描写重心",
+      "avoid": "禁用写法"
+    }
+  },
+  "voiceprint_rules": [
+    {
+      "archetype": "主角原型（2-6字）",
+      "tone_rule": "锚定实测 tone_type 与平均台词长度",
+      "tag_and_opener_rule": "锚定实测常用标签与起句习惯",
+      "taboo": "该原型绝不使用的措辞或腔调"
+    }
+  ],
+  "desensitization_map": {
+    "原著高频角色或专名": "中性原型标签"
+  },
+  "reading_coverage": [
+    {
+      "window_id": "W01",
+      "observation": "记录从该精读窗口观察到的句法、语域或对白具体发现（>=12字，本字段仅入私有台账）"
+    },
+    {
+      "window_id": "W04",
+      "observation": "记录中段窗口与开篇相比节奏或用词的真实异同（>=12字，需覆盖>=60%窗口且跨>=3时期）"
+    }
+  ]
+}
