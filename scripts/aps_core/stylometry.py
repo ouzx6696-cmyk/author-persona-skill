@@ -5,9 +5,9 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from .io_corpus import strip_chapter_headings
+from .io_corpus import filter_noise, split_sentences, strip_chapter_headings
 
 FW2_TERMS: Tuple[str, ...] = (
     "不是", "而是", "不过", "只是", "但是", "然而", "可是", "却也",
@@ -65,8 +65,7 @@ _BLOCK_WEIGHTS: Dict[str, float] = {
 
 _FW2_RE = re.compile("|".join(sorted((re.escape(t) for t in FW2_TERMS), key=len, reverse=True)))
 _FW1_SET = frozenset(FW1_CHARS)
-_SENT_SPLIT_RE = re.compile(r"[。！？\n]+")
-_PUNC_STREAM_RE = re.compile(r"…+|\.{3,}|—+|--+|[，,。！!？?；;：:、“「『”」』]")
+_PUNC_STREAM_RE = re.compile(r'…+|\.{3,}|—+|--+|[，,。！!？?；;：:、“「『”」』"]')
 _ASCII_OPEN_Q = '"'
 
 
@@ -115,6 +114,8 @@ def feature_label(key: str) -> str:
         return f"标点转移[{l_name}→{r_name}]"
     if key == "slen:burstiness":
         return "相邻句长跃变率(Burstiness)"
+    if key == "slen:stability":
+        return "相邻句长平稳度"
     if key.startswith("slen:b"):
         try:
             idx = int(key[6:])
@@ -133,7 +134,10 @@ def _bucket_index(slen: int) -> int:
 
 def extract_style_counts(text: str, pre_cleaned: bool = True) -> Dict[str, Any]:
     """Extract raw stylometric counts before normalization (aggregatable for LOO)."""
-    clean = text if pre_cleaned else text
+    if pre_cleaned:
+        clean = text
+    else:
+        clean, _, _ = filter_noise(text)
     clean = strip_chapter_headings(clean)
     total_chars = len(re.sub(r"\s+", "", clean))
 
@@ -161,7 +165,7 @@ def extract_style_counts(text: str, pre_cleaned: bool = True) -> Dict[str, Any]:
         if bg in allowed_bigrams:
             punc2_counts[bg] += 1
 
-    sents = [s.strip() for s in _SENT_SPLIT_RE.split(clean) if s.strip()]
+    sents = split_sentences(clean)
     slen_buckets = [0] * len(_SLEN_BUCKETS)
     sent_lens = [len(s) for s in sents]
     for slen in sent_lens:
@@ -220,8 +224,11 @@ def merge_style_counts(counts_list: List[Dict[str, Any]]) -> Dict[str, Any]:
     return merged
 
 
-def counts_to_style_vector(counts: Dict[str, Any]) -> Dict[str, Any]:
-    """Convert raw counts into block-balanced probability vector and readable raw rates."""
+def counts_to_style_vector(
+    counts: Dict[str, Any],
+    block_weights: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    """Convert raw counts into block-balanced probability vector with short-text FW2 shrinkage."""
     total_chars = max(int(counts.get("total_chars", 0)), 1)
     k1000 = 1000.0 / total_chars
     total_sents = int(counts.get("total_sents", 0))
@@ -265,7 +272,7 @@ def counts_to_style_vector(counts: Dict[str, Any]) -> Dict[str, Any]:
     for k, v in p_all_raw.items():
         raw_rates[k] = round(v * k1000, 3)
 
-    # Block 4: Sentence-length distribution + burstiness
+    # Block 4: Sentence-length distribution + normalized burstiness/stability pair
     buckets = counts.get("slen_buckets") or [0] * len(_SLEN_BUCKETS)
     mean_slen = (sent_len_sum / total_sents) if total_sents > 0 else 0.0
     if total_sents >= 2 and mean_slen > 0:
@@ -276,7 +283,6 @@ def counts_to_style_vector(counts: Dict[str, Any]) -> Dict[str, Any]:
 
     b_sum = sum(buckets)
     if b_sum > 0:
-        # Allocate 0.85 to bucket histogram and 0.15 to burstiness share
         b_norm = burstiness / 2.0
         for idx, cnt in enumerate(buckets):
             key = f"slen:b{idx}"
@@ -284,23 +290,34 @@ def counts_to_style_vector(counts: Dict[str, Any]) -> Dict[str, Any]:
             blocks["slen"][key] = 0.85 * pct
             raw_rates[key] = round(pct * 100.0, 2)
         blocks["slen"]["slen:burstiness"] = 0.15 * b_norm
+        blocks["slen"]["slen:stability"] = 0.15 * (1.0 - b_norm)
     else:
         for idx in range(len(_SLEN_BUCKETS)):
             raw_rates[f"slen:b{idx}"] = 0.0
     raw_rates["slen:burstiness"] = round(burstiness, 3)
 
-    active_weight = sum(_BLOCK_WEIGHTS[b] for b, vec in blocks.items() if vec)
+    if block_weights is not None:
+        base_weights = dict(block_weights)
+    else:
+        base_weights = dict(_BLOCK_WEIGHTS)
+        # Shrink FW2 weight smoothly on short passages to avoid 1-word sparsity blowups
+        if fw2_sum < 10:
+            base_weights["fw2"] = _BLOCK_WEIGHTS["fw2"] * (fw2_sum / 10.0)
+
+    active_weight = sum(base_weights.get(b, 0.0) for b, vec in blocks.items() if vec and base_weights.get(b, 0.0) > 0.0)
+    effective_weights: Dict[str, float] = {b: 0.0 for b in _BLOCK_WEIGHTS}
     vector: Dict[str, float] = {}
     if active_weight > 0:
         for bname, bvec in blocks.items():
-            if not bvec:
+            bw = base_weights.get(bname, 0.0)
+            if not bvec or bw <= 0.0:
                 continue
-            scale = _BLOCK_WEIGHTS[bname] / active_weight
+            scale = bw / active_weight
+            effective_weights[bname] = round(scale, 6)
             for k, val in bvec.items():
                 if val > 0:
                     vector[k] = round(val * scale, 7)
 
-    # Renormalize strictly to 1.0 after rounding
     vsum = sum(vector.values())
     if vsum > 0:
         vector = {k: round(v / vsum, 7) for k, v in vector.items()}
@@ -308,9 +325,46 @@ def counts_to_style_vector(counts: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "vector": vector,
         "raw_rates_per_1k": raw_rates,
+        "effective_block_weights": effective_weights,
+        "fw2_count": int(fw2_sum),
         "chars": int(counts.get("total_chars", 0)),
         "sentences": total_sents,
     }
+
+
+def _reweight_vector(vec: Dict[str, float], target_weights: Dict[str, float]) -> Dict[str, float]:
+    """Reweight an existing style vector to match block weights (eliminates short-text norm mismatch)."""
+    grouped: Dict[str, Dict[str, float]] = {"fw2": {}, "fw1": {}, "punc": {}, "slen": {}}
+    for k, val in vec.items():
+        if val <= 0:
+            continue
+        if k.startswith("fw2:"):
+            grouped["fw2"][k] = val
+        elif k.startswith("fw1:"):
+            grouped["fw1"][k] = val
+        elif k.startswith("punc"):
+            grouped["punc"][k] = val
+        elif k.startswith("slen:"):
+            grouped["slen"][k] = val
+
+    out: Dict[str, float] = {}
+    active_w = sum(target_weights.get(b, 0.0) for b, g in grouped.items() if g and target_weights.get(b, 0.0) > 0.0)
+    if active_w <= 0:
+        return vec
+    for b, g in grouped.items():
+        bw = target_weights.get(b, 0.0)
+        if not g or bw <= 0.0:
+            continue
+        gsum = sum(g.values())
+        if gsum <= 0:
+            continue
+        scale = (bw / active_w) / gsum
+        for k, val in g.items():
+            out[k] = round(val * scale, 7)
+    osum = sum(out.values())
+    if osum > 0:
+        out = {k: round(v / osum, 7) for k, v in out.items()}
+    return out
 
 
 def extract_style_vector(text: str, pre_cleaned: bool = True) -> Dict[str, Any]:
@@ -337,6 +391,30 @@ def hellinger_cosine_distance(vec_a: Dict[str, float], vec_b: Dict[str, float]) 
         return 1.0
     sim = max(0.0, min(1.0, dot / denom))
     return round(1.0 - sim, 4)
+
+
+def _shared_block_weights(w_a: Dict[str, float], w_b: Dict[str, float]) -> Dict[str, float]:
+    """Compute common minimum block weights so sparse-vs-dense vectors never suffer norm inflation."""
+    return {
+        b: min(float(w_a.get(b, 0.0)), float(w_b.get(b, 0.0)))
+        for b in _BLOCK_WEIGHTS
+    }
+
+
+def _infer_block_weights(vec: Dict[str, float]) -> Dict[str, float]:
+    sums: Dict[str, float] = {b: 0.0 for b in _BLOCK_WEIGHTS}
+    for k, val in (vec or {}).items():
+        if val <= 0:
+            continue
+        if k.startswith("fw2:"):
+            sums["fw2"] += float(val)
+        elif k.startswith("fw1:"):
+            sums["fw1"] += float(val)
+        elif k.startswith("punc"):
+            sums["punc"] += float(val)
+        elif k.startswith("slen:"):
+            sums["slen"] += float(val)
+    return sums
 
 
 def _percentile(sorted_vals: List[float], p: float) -> float:
@@ -368,8 +446,11 @@ def build_author_stylometry_fingerprint(
     if len(slice_counts) >= 3:
         for idx, cur_c in enumerate(slice_counts):
             rest_c = merge_style_counts([c for j, c in enumerate(slice_counts) if j != idx])
-            cur_v = counts_to_style_vector(cur_c)["vector"]
-            rest_v = counts_to_style_vector(rest_c)["vector"]
+            cur_info = counts_to_style_vector(cur_c)
+            rest_info = counts_to_style_vector(rest_c)
+            common_w = _shared_block_weights(cur_info["effective_block_weights"], rest_info["effective_block_weights"])
+            cur_v = _reweight_vector(cur_info["vector"], common_w)
+            rest_v = _reweight_vector(rest_info["vector"], common_w)
             loo_dists.append(hellinger_cosine_distance(cur_v, rest_v))
         loo_dists.sort()
 
@@ -425,9 +506,12 @@ def compare_to_author_fingerprint(
         }
 
     cand_info = extract_style_vector(candidate_text, pre_cleaned=False)
-    cand_vec = cand_info["vector"]
     cand_rates = cand_info["raw_rates_per_1k"]
-    dist = hellinger_cosine_distance(ref_vec, cand_vec)
+    ref_bw = _infer_block_weights(ref_vec)
+    common_w = _shared_block_weights(ref_bw, cand_info["effective_block_weights"])
+    eff_ref_vec = _reweight_vector(ref_vec, common_w)
+    cand_vec = _reweight_vector(cand_info["vector"], common_w)
+    dist = hellinger_cosine_distance(eff_ref_vec, cand_vec)
 
     ideal = float(band.get("ideal_ceiling", 0.14))
     acceptable = float(band.get("acceptable_ceiling", 0.22))
@@ -444,11 +528,11 @@ def compare_to_author_fingerprint(
 
     overused: List[Dict[str, Any]] = []
     underused: List[Dict[str, Any]] = []
-    all_keys = set(ref_vec.keys()) | set(cand_vec.keys())
+    all_keys = set(eff_ref_vec.keys()) | set(cand_vec.keys())
     for k in all_keys:
-        if k == "slen:burstiness":
+        if k in ("slen:burstiness", "slen:stability"):
             continue
-        rv = float(ref_vec.get(k, 0.0))
+        rv = float(eff_ref_vec.get(k, 0.0))
         cv = float(cand_vec.get(k, 0.0))
         # Hellinger difference^2 captures structural divergence regardless of frequency scale
         contrib = (math.sqrt(max(0.0, cv)) - math.sqrt(max(0.0, rv))) ** 2

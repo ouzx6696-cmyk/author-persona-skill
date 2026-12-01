@@ -357,6 +357,7 @@ def validate_profile(
         errors.append("reading_coverage 必须是非空数组（记录 Phase 2 实际精读过的窗口与观察）")
     else:
         covered_wids = set()
+        observations: List[str] = []
         for idx, item in enumerate(rcov, 1):
             if not isinstance(item, dict):
                 errors.append(f"reading_coverage[{idx}] 必须是对象")
@@ -368,7 +369,17 @@ def validate_profile(
                 errors.append(f"reading_coverage[{idx}].window_id '{wid}' 不存在于 survey.windows")
             else:
                 covered_wids.add(wid)
-            _check_str(item, "observation", 12, f"reading_coverage[{idx}]", errors)
+            obs = _check_str(item, "observation", 12, f"reading_coverage[{idx}]", errors)
+            if obs:
+                observations.append(obs)
+
+        if len(observations) >= 3:
+            distinct_obs = len({re.sub(r"\s+", "", o) for o in observations})
+            req_distinct = max(2, math.ceil(len(observations) * 0.7))
+            if distinct_obs < req_distinct:
+                errors.append(
+                    f"reading_coverage 存在大面积重复套话（去重仅 {distinct_obs}/{len(observations)} 条，要求 ≥{req_distinct} 条独立观察）"
+                )
 
         if valid_windows:
             req_windows = max(1, math.ceil(len(valid_windows) * 0.6))

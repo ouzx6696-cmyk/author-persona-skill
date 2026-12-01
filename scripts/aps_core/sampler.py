@@ -6,8 +6,8 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import ERA_ID_TO_LABEL, ERA_LABEL_TO_ID
-from .dialogue import iter_quotes, strip_dialogues
-from .io_corpus import strip_chapter_headings
+from .dialogue import _is_concept_quote, iter_quotes, strip_dialogues
+from .io_corpus import split_sentences, strip_chapter_headings
 from .rhetoric import count_similes
 
 _CHAPTER_NUM_RE = re.compile(r"[0-9零一二两三四五六七八九十百千万〇]+")
@@ -15,8 +15,8 @@ _ACTION_CUE_RE = re.compile(r"[走跑跳冲杀斩拔握拍击退进闪跨劈砸�
 _MONOLOGUE_CUE_RE = re.compile(
     r"(?:暗想|心想|暗道|思索|回忆|琢磨|沉思|觉得|认为|疑惑|犹豫|暗自|寻思|不由得|心里|脑海|恍然|盘算)"
 )
-_SENT_SPLIT_RE = re.compile(r"[。！？\n]+")
 _CLAUSE_SPLIT_RE = re.compile(r"[，；、,;]")
+_ERA_LABEL_UPPER = {k.upper(): v for k, v in ERA_LABEL_TO_ID.items()}
 
 _ERA_IDS_BY_COUNT: Dict[int, Tuple[str, ...]] = {
     1: ("ERA_1",),
@@ -131,15 +131,20 @@ def create_reading_plan(
             if len(bucket) >= 8:
                 anchors.append(max(0, len(bucket) - block_size))
 
+            per_anchor_budget = max(1, per_era_budget // max(1, len(anchors)))
             for anchor in anchors:
+                anchor_acc = 0
                 for offset in range(block_size):
                     c_i = anchor + offset
                     if c_i >= len(bucket) or c_i in chosen_idx_set:
                         continue
                     ch = bucket[c_i]
-                    if len(chosen_idx_set) >= min_keep and acc + ch["length"] > per_era_budget:
+                    if anchor_acc > 0 and anchor_acc + ch["length"] > per_anchor_budget and acc + ch["length"] > per_era_budget:
+                        continue
+                    if anchor_acc > 0 and anchor_acc + ch["length"] > per_anchor_budget and len(chosen_idx_set) >= min_keep:
                         continue
                     chosen_idx_set.add(c_i)
+                    anchor_acc += ch["length"]
                     acc += ch["length"]
 
             # Ensure min_keep is always satisfied
@@ -204,7 +209,7 @@ def _segment_profile(seg: str) -> Tuple[float, float, str]:
     dlg_chars = sum(len(inner) for _, _, inner in iter_quotes(seg))
     dlg_ratio = dlg_chars / n
     act_hits = len(_ACTION_CUE_RE.findall(seg))
-    sents = [s.strip() for s in _SENT_SPLIT_RE.split(seg) if s.strip()]
+    sents = split_sentences(seg)
     short_ratio = (sum(1 for s in sents if len(s) <= 10) / len(sents)) if sents else 0.0
     act_score = (act_hits * 1000.0 / n) + short_ratio * 20.0
     if dlg_ratio >= 0.35:
@@ -297,13 +302,30 @@ def build_reading_windows(
     for eid in ordered_eids:
         chs = sorted(era_groups[eid], key=lambda c: c["start"])
         elabel = chs[0].get("era", ERA_ID_TO_LABEL.get(eid, "未分期"))
-        era_start = chs[0]["start"]
-        era_end = chs[-1]["end"]
-        mid_ch = chs[len(chs) // 2]
-        mid_center = (mid_ch["start"] + mid_ch["end"]) // 2
-        w1_start = max(era_start, mid_center - window_chars // 2)
-        w1_end = min(era_end, w1_start + window_chars)
+
+        # Group sampled chapters inside the era into contiguous runs so windows never straddle jumps.
+        runs: List[List[Dict[str, Any]]] = []
+        for ch in chs:
+            if (
+                runs
+                and ch.get("chapter_idx") is not None
+                and runs[-1][-1].get("chapter_idx") is not None
+                and int(ch["chapter_idx"]) == int(runs[-1][-1]["chapter_idx"]) + 1
+                and int(ch["start"]) == int(runs[-1][-1]["end"])
+            ):
+                runs[-1].append(ch)
+            else:
+                runs.append([ch])
+
+        primary_run = runs[len(runs) // 2]
+        p_start = primary_run[0]["start"]
+        p_end = primary_run[-1]["end"]
+        mid_center = (p_start + p_end) // 2
+        w1_start = max(p_start, mid_center - window_chars // 2)
+        w1_end = min(p_end, w1_start + window_chars)
         w1_start, w1_end = _snap_slice_to_lines(sampled_text, w1_start, w1_end)
+        w1_start = max(p_start, w1_start)
+        w1_end = min(p_end, w1_end)
         w1_text = sampled_text[w1_start:w1_end]
         w1_dlg, w1_act, w1_hint = _segment_profile(w1_text)
 
@@ -329,23 +351,27 @@ def build_reading_windows(
         if alloc[eid] >= 2:
             best_candidate: Optional[Tuple[float, int, int, str, str]] = None
             step = max(600, window_chars // 2)
-            pos = era_start
-            while pos + 800 < era_end:
-                cand_end = min(era_end, pos + window_chars)
-                cs, ce = _snap_slice_to_lines(sampled_text, pos, cand_end)
-                # Avoid overlapping W1
-                if not (ce <= w1_start or cs >= w1_end):
+            for run in runs:
+                r_start = run[0]["start"]
+                r_end = run[-1]["end"]
+                pos = r_start
+                while pos + 600 < r_end:
+                    cand_end = min(r_end, pos + window_chars)
+                    cs, ce = _snap_slice_to_lines(sampled_text, pos, cand_end)
+                    cs = max(r_start, cs)
+                    ce = min(r_end, ce)
+                    if not (ce <= w1_start or cs >= w1_end):
+                        pos += step
+                        continue
+                    ctext = sampled_text[cs:ce]
+                    if len(ctext.strip()) < 600:
+                        pos += step
+                        continue
+                    cdlg, cact, chint = _segment_profile(ctext)
+                    contrast = abs(cdlg - w1_dlg) * 40.0 + abs(cact - w1_act)
+                    if best_candidate is None or contrast > best_candidate[0]:
+                        best_candidate = (contrast, cs, ce, chint, ctext)
                     pos += step
-                    continue
-                ctext = sampled_text[cs:ce]
-                if len(ctext.strip()) < 600:
-                    pos += step
-                    continue
-                cdlg, cact, chint = _segment_profile(ctext)
-                contrast = abs(cdlg - w1_dlg) * 40.0 + abs(cact - w1_act)
-                if best_candidate is None or contrast > best_candidate[0]:
-                    best_candidate = (contrast, cs, ce, chint, ctext)
-                pos += step
 
             if best_candidate is not None:
                 _, w2_s, w2_e, w2_hint, w2_text = best_candidate
@@ -375,13 +401,13 @@ def _score_slice(text: str, focus: Optional[str]) -> float:
         return round(dlg_chars / n, 4)
     if focus == "action":
         acts = len(_ACTION_CUE_RE.findall(text))
-        sents = [s.strip() for s in _SENT_SPLIT_RE.split(text) if s.strip()]
+        sents = split_sentences(text)
         short = (sum(1 for s in sents if len(s) <= 10) / len(sents)) if sents else 0.0
         return round(acts * 1000.0 / n + short * 25.0, 3)
     if focus == "simile":
         return round(count_similes(text) * 1000.0 / n, 3)
     if focus == "short_burst":
-        sents = [s.strip() for s in _SENT_SPLIT_RE.split(text) if s.strip()]
+        sents = split_sentences(text)
         if not sents:
             return 0.0
         burst = 0
@@ -397,7 +423,7 @@ def _score_slice(text: str, focus: Optional[str]) -> float:
             burst += run
         return round(burst / len(sents), 4)
     if focus == "long_sentence":
-        sents = [s.strip() for s in _SENT_SPLIT_RE.split(text) if s.strip()]
+        sents = split_sentences(text)
         if not sents:
             return 0.0
         long_ratio = sum(1 for s in sents if len(s) >= 40) / len(sents)
@@ -426,8 +452,8 @@ def slice_corpus(
     target_chs = list(sampled_chapters)
     if era_id:
         norm_era = era_id.strip().upper()
-        if norm_era in ERA_LABEL_TO_ID:
-            norm_era = ERA_LABEL_TO_ID[norm_era]
+        if norm_era in _ERA_LABEL_UPPER:
+            norm_era = _ERA_LABEL_UPPER[norm_era]
         target_chs = [c for c in target_chs if str(c.get("era_id", "")).upper() == norm_era]
     if chapter_id:
         norm_ch = chapter_id.strip().upper()
@@ -448,6 +474,8 @@ def slice_corpus(
                 cs = ch["start"]
                 ce = min(ch["end"], cs + window_chars)
             cs, ce = _snap_slice_to_lines(sampled_text, cs, ce)
+            cs = max(ch["start"], cs)
+            ce = min(ch["end"], ce)
             seg = sampled_text[cs:ce]
             results.append({
                 "slice_id": f"S{idx:02d}",
@@ -471,6 +499,8 @@ def slice_corpus(
         while pos < ch["end"]:
             end_p = min(ch["end"], pos + window_chars)
             cs, ce = _snap_slice_to_lines(sampled_text, pos, end_p)
+            cs = max(ch["start"], cs)
+            ce = min(ch["end"], ce)
             seg = sampled_text[cs:ce]
             if len(seg.strip()) >= 200:
                 score = _score_slice(seg, focus)
@@ -508,7 +538,7 @@ def slice_corpus(
 
 _SKELETON_FUNC_CHARS = frozenset("却倒便竟才就又仍而但若如似")
 _SKELETON_PUNC_CHARS = frozenset("，,。！!？?；;：:、…—-\n\"“”「」『』")
-_BARE_DIALOGUE_LINE_RE = re.compile(r'^\s*[“「『"].*[”」』"]\s*$')
+_BARE_DIALOGUE_LINE_RE = re.compile(r'^\s*(?:“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*")\s*$')
 
 
 def _fold_span(span: str, slot_label: str) -> str:
@@ -561,19 +591,22 @@ def delexicalize_passage(text: str, max_paragraphs: int = 5) -> Dict[str, Any]:
             continue
         parts: List[str] = []
         cursor = 0
-        for q_start, q_end, _inner in spans:
+        for q_start, q_end, q_inner in spans:
             if q_start > cursor:
                 parts.append(_fold_span(para[cursor:q_start], "叙"))
-            q_chunk = para[q_start:q_end]
-            open_q = q_chunk[0]
-            close_q = q_chunk[-1]
-            parts.append(open_q + _fold_span(q_chunk[1:-1], "话") + close_q)
+            if _is_concept_quote(para, q_start, q_end, q_inner):
+                parts.append(_fold_span(para[q_start:q_end], "叙"))
+            else:
+                q_chunk = para[q_start:q_end]
+                open_q = q_chunk[0]
+                close_q = q_chunk[-1]
+                parts.append(open_q + _fold_span(q_chunk[1:-1], "话") + close_q)
             cursor = q_end
         if cursor < len(para):
             parts.append(_fold_span(para[cursor:], "叙"))
         skeleton_lines.append("".join(parts))
 
-    sents = [s.strip() for s in _SENT_SPLIT_RE.split(clipped) if s.strip()]
+    sents = split_sentences(clipped)
     return {
         "skeleton_text": "\n".join(skeleton_lines),
         "sent_len_seq": [len(s) for s in sents[:30]],

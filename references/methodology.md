@@ -1,4 +1,4 @@
-# L1–L4 文风解构方法论与精读指南 (v13.0)
+# L1–L4 文风解构方法论与精读指南 (v13.1)
 
 本手册供 Phase 2（多窗口分层精读）与 Phase 3（撰写 `profile.json`）按需查阅。
 
@@ -10,9 +10,9 @@
    - 明确这是给谁看的什么叙事、每章最低交付什么体验回报；
    - **反面美学**：从稳定缺席项与原著 `slop_baseline` 低频项反推禁写边界。
 2. **L2 · Biber 五轴语域、七维节奏指纹与法医文风带**
-   - `survey` 自动剥离章节标题并剔除句中短概念引号污染，除七维高信噪比计量外新增两项客观标尺：
+   - `survey` 自动剥离章节标题并剔除句中短概念引号污染（同时输出 `dialogue_ratio` 与 `pure_han_dialogue_ratio` 纯对话汉字占比），除七维高信噪比计量外新增两项客观标尺：
      - **Hellinger-Cosine 文风指纹 (`stylometry`)**：在 48 双字虚词 + 49 单字功能字 + 11 标点与 17 标点转移 + 8 桶句长分布与 1 句长跃变率（共 134 维分块平衡特征）上，用均匀切片 Leave-One-Out 计算**作者自相似天花板**（`ideal_ceiling` / `acceptable_ceiling` / `hard_fail_ceiling`）。
-     - **中文小说 AI-Slop 原著豁免基线 (`slop_baseline`)**：记录微表情模板、翻译腔、对称排比、升华尾句与节拍器均质化五类结构在原著的实测千字频率。
+     - **中文小说 AI-Slop 原著豁免基线 (`slop_baseline`)**：记录微表情模板、翻译腔、对称排比、升华尾句、节拍器均质化与二阶 AI 套路（伪钩子/上帝视角/冷意象）六类结构在原著的实测千字频率。
    - **Biber 五轴语域坐标 (`prose_texture.register_axes`)**：在 `1–5` 分刻度上显式锚定：
      1. `colloquial_vs_literary`（市井口语 `1` ↔ 书面文言 `5`）
      2. `concrete_vs_abstract`（白描物象 `1` ↔ 抽象阐释 `5`）

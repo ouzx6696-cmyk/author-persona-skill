@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Author Persona Skill v13.0.0 unified CLI (survey / slice / build / persona / calibrate / export-skill)."""
+"""Author Persona Skill v13.1.0 unified CLI (survey / slice / build / persona / calibrate / export-skill / export-pack)."""
 from __future__ import annotations
 
 import argparse
@@ -34,7 +34,7 @@ from aps_core.sampler import (  # noqa: E402
     extract_structural_skeletons,
     slice_corpus,
 )
-from aps_core.skill_exporter import export_writer_skill  # noqa: E402
+from aps_core.skill_exporter import export_fanqie_style_pack, export_writer_skill  # noqa: E402
 from aps_core.slop_lint import build_slop_baseline  # noqa: E402
 from aps_core.stylometry import build_author_stylometry_fingerprint  # noqa: E402
 
@@ -129,6 +129,11 @@ def _cmd_survey(args: argparse.Namespace) -> int:
 
     windows_dir = work_dir / "windows"
     windows_dir.mkdir(parents=True, exist_ok=True)
+    for old_wf in windows_dir.glob("W*.txt"):
+        try:
+            old_wf.unlink()
+        except OSError:
+            pass
     window_index: List[Dict[str, Any]] = []
     for win in windows:
         wfile = windows_dir / f"{win['window_id']}.txt"
@@ -234,6 +239,10 @@ def _load_work_dir(work_dir: Path) -> tuple[Dict[str, Any], str, Dict[str, Dict[
 
 
 def _cmd_slice(args: argparse.Namespace) -> int:
+    if args.limit <= 0:
+        raise ValueError("--limit 必须为正整数")
+    if args.chars <= 0:
+        raise ValueError("--chars 必须为正整数")
     work_dir = Path(args.work_dir)
     survey, sampled_text, _ = _load_work_dir(work_dir)
     slices = slice_corpus(
@@ -310,10 +319,28 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 
     ref_windows: List[str] = []
     if args.work_dir:
-        wdir = Path(args.work_dir) / "windows"
-        if wdir.exists():
-            for wf in sorted(wdir.glob("W*.txt")):
-                ref_windows.append(wf.read_text(encoding="utf-8"))
+        wpath = Path(args.work_dir)
+        survey_file = wpath / "survey.json"
+        if survey_file.exists():
+            try:
+                sdata = json.loads(survey_file.read_text(encoding="utf-8"))
+                for wmeta in sdata.get("windows") or []:
+                    wf = Path(wmeta.get("file", ""))
+                    if not wf.exists():
+                        wf = wpath / "windows" / f"{wmeta.get('window_id', '')}.txt"
+                    if wf.exists():
+                        ref_windows.append(wf.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                pass
+        if not ref_windows:
+            wdir = wpath / "windows"
+            if wdir.exists():
+                for wf in sorted(wdir.glob("W*.txt")):
+                    ref_windows.append(wf.read_text(encoding="utf-8"))
+        sampled_file = wpath / "sampled_corpus.txt"
+        if sampled_file.exists():
+            sampled_raw = sampled_file.read_text(encoding="utf-8")
+            ref_windows.extend(build_regular_metric_slices(sampled_raw, slice_chars=3000, max_slices=60))
 
     baseline_text = None
     if getattr(args, "baseline", None):
@@ -330,6 +357,8 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         baseline_text=baseline_text,
         prev_report=prev_report,
         strict_stylometry=bool(getattr(args, "strict_stylometry", False)),
+        single_scene=bool(getattr(args, "single_scene", False)),
+        require_beat_baseline=bool(getattr(args, "require_beat_baseline", False)),
     )
     md = render_calibration_markdown(res)
     if args.out:
@@ -352,6 +381,25 @@ def _cmd_export_skill(args: argparse.Namespace) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         print(f"[OK] 独立作家写作 Skill 已导出：{res['skill_name']} -> {res['out_dir']}")
+        for key, path in res["files"].items():
+            print(f"    - {key}: {path}")
+    return 0
+
+
+def _cmd_export_pack(args: argparse.Namespace) -> int:
+    style_profile = json.loads(Path(args.profile_json).read_text(encoding="utf-8"))
+    if args.format != "fanqie":
+        raise ValueError(f"暂不支持的风格包格式: {args.format}")
+    res = export_fanqie_style_pack(
+        style_profile=style_profile,
+        out_dir=Path(args.out_dir),
+        display_title=args.title,
+        force=bool(getattr(args, "force", False)),
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(f"[OK] 番茄工作室风格包已导出 ({res['work_id']}) -> {res['out_dir']}")
         for key, path in res["files"].items():
             print(f"    - {key}: {path}")
     return 0
@@ -405,17 +453,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--trial", required=True, help="试写文本路径")
     p_cal.add_argument("--baseline", default=None, help="可选：无风格普通基线试写文本路径（用于 A/B 收敛对比）")
     p_cal.add_argument("--prev", default=None, help="可选：上一轮 calibrate 输出 JSON（用于验证精修单调收敛）")
-    p_cal.add_argument("--work-dir", default=None, help="工作目录（提供时自动加载 windows/ 做防复制检测）")
+    p_cal.add_argument("--work-dir", default=None, help="工作目录（提供时自动加载 windows/ 与 sampled_corpus.txt 做全量防复制检测）")
     p_cal.add_argument("--strict-stylometry", action="store_true", help="将法医文风距离 advisory 边缘也视为失败")
+    p_cal.add_argument("--single-scene", "--held-out", dest="single_scene", action="store_true", help="留出单章梗概盲写模式（允许 1 个 >=600 字场景）")
+    p_cal.add_argument("--require-beat-baseline", action="store_true", help="要求试写 D_HC 必须严格优于 --baseline 无风格基线")
     p_cal.add_argument("--out", default=None, help="保存校准结果 JSON 路径")
     p_cal.add_argument("--md-out", default=None, help="保存校准报告 Markdown 路径")
 
-    p_exp = sub.add_parser("export-skill", help="Phase 6: 将脱敏 style_profile.json 编译导出为独立可安装作家写作 Skill")
+    p_exp = sub.add_parser("export-skill", help="Phase 6a: 将脱敏 style_profile.json 编译导出为独立可安装作家写作 Skill")
     p_exp.add_argument("profile_json", help="build 产出的 style_profile.json 路径")
     p_exp.add_argument("--out-dir", required=True, help="导出 Skill 目标目录（建议 <slug>-writer）")
     p_exp.add_argument("--name", default=None, help="Skill 名称 slug（2-49 位小写字母/数字/连字符，默认 <work_id>-writer）")
     p_exp.add_argument("--title", default=None, help="Skill 显示标题（切勿填入原作者真实姓名）")
     p_exp.add_argument("--json", action="store_true", help="输出 JSON 格式")
+
+    p_pack = sub.add_parser("export-pack", help="Phase 6b: 将脱敏 style_profile.json 导出为下游工作室风格包（支持 --format fanqie）")
+    p_pack.add_argument("profile_json", help="build 产出的 style_profile.json 路径")
+    p_pack.add_argument("--format", choices=("fanqie",), default="fanqie", help="目标工作流格式（默认 fanqie）")
+    p_pack.add_argument("--out-dir", required=True, help="目标作品根目录（生成 设定/风格.md、参考/借用.md 与 设定/style_gate.json）")
+    p_pack.add_argument("--title", default=None, help="风格显示名（切勿填入原作者真实姓名）")
+    p_pack.add_argument("--force", action="store_true", help="允许覆盖目标目录中已有的 设定/风格.md 与 参考/借用.md")
+    p_pack.add_argument("--json", action="store_true", help="输出 JSON 格式")
 
     return parser
 
@@ -434,6 +492,7 @@ def main(argv=None) -> int:
         "persona": _cmd_persona,
         "calibrate": _cmd_calibrate,
         "export-skill": _cmd_export_skill,
+        "export-pack": _cmd_export_pack,
     }
     try:
         return handlers[args.command](args)

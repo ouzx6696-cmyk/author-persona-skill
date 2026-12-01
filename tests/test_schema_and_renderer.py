@@ -183,6 +183,97 @@ class SchemaAndRendererTests(unittest.TestCase):
             self.assertEqual(res_strict["status"], "failed")
             self.assertTrue(any("AI-Slop" in e for e in res_strict["errors"]))
 
+        # 4) --strict-anchors PASSES on the clean valid profile (short-text FW2 shrinkage prevents blowup)
+        with tempfile.TemporaryDirectory() as tmp:
+            res_clean_strict = build_artifacts(
+                survey=self.survey,
+                profile=make_valid_profile(self.windows_by_id),
+                windows_by_id=self.windows_by_id,
+                sampled_text=self.sampled_text,
+                out_dir=Path(tmp) / "out",
+                strict_anchors=True,
+            )
+            self.assertEqual(res_clean_strict["status"], "passed", res_clean_strict.get("errors"))
+
+        # 5) Omitting an unused watchlist term from desensitization_map does NOT cause self-inflicted warning leak
+        omit_unused = copy.deepcopy(make_valid_profile(self.windows_by_id))
+        omit_unused["desensitization_map"].pop("青石镇志", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            res_omit = build_artifacts(
+                survey=self.survey,
+                profile=omit_unused,
+                windows_by_id=self.windows_by_id,
+                sampled_text=self.sampled_text,
+                out_dir=Path(tmp) / "out",
+            )
+            self.assertEqual(res_omit["status"], "passed", res_omit.get("errors"))
+
+        # 6) Custom user-mapped term leaked in public prose is blocked by fail-closed audit
+        leak_mapped = copy.deepcopy(make_valid_profile(self.windows_by_id))
+        leak_mapped["desensitization_map"]["青云宗"] = "某宗门"
+        leak_mapped["rhythm_diagnosis"]["sentence_cadence"] += " 提及青云宗旧事。"
+        with tempfile.TemporaryDirectory() as tmp:
+            res_lm = build_artifacts(
+                survey=self.survey,
+                profile=leak_mapped,
+                windows_by_id=self.windows_by_id,
+                sampled_text=self.sampled_text,
+                out_dir=Path(tmp) / "out",
+            )
+            self.assertEqual(res_lm["status"], "failed")
+            self.assertTrue(any("青云宗" in e for e in res_lm["errors"]))
+
+        # 7) Boilerplate duplicated observations across reading_coverage & same-card duplicate quotes blocked
+        dup_obs = copy.deepcopy(make_valid_profile(self.windows_by_id))
+        for item in dup_obs["reading_coverage"]:
+            item["observation"] = "完全相同的一段占位精读观察文本。"
+        dup_obs["craft_cards"][0]["evidence_refs"][1]["quote"] = dup_obs["craft_cards"][0]["evidence_refs"][0]["quote"]
+        with tempfile.TemporaryDirectory() as tmp:
+            res_dup = build_artifacts(
+                survey=self.survey,
+                profile=dup_obs,
+                windows_by_id=self.windows_by_id,
+                sampled_text=self.sampled_text,
+                out_dir=Path(tmp) / "out",
+            )
+            self.assertEqual(res_dup["status"], "failed")
+            self.assertTrue(any("重复套话" in e for e in res_dup["errors"]))
+            self.assertTrue(any("内部重复引用" in e for e in res_dup["errors"]))
+
+        # 8) Public profile sanitizes proper-noun prefix clusters, handles non-dict craft_cards cleanly,
+        #    renders second_order_ai_slop & multi-paragraph blockquotes properly.
+        with tempfile.TemporaryDirectory() as tmp:
+            clean_res = build_artifacts(
+                survey=self.survey,
+                profile=make_valid_profile(self.windows_by_id),
+                windows_by_id=self.windows_by_id,
+                sampled_text=self.sampled_text,
+                out_dir=Path(tmp) / "out_ok",
+            )
+            self.assertEqual(clean_res["status"], "passed", clean_res.get("errors"))
+            pub_md = Path(clean_res["files"]["style_profile_md"]).read_text(encoding="utf-8")
+            clusters = clean_res["style_profile"]["metrics"]["prose_texture_signals"].get("top_content_clusters", {})
+            self.assertFalse(any("九霄寒" in k for k in clusters), f"Leaked prefix cluster: {clusters}")
+            self.assertIn("纯汉字对话", pub_md)
+            self.assertIn("二阶套路", pub_md)
+            for ln in pub_md.splitlines():
+                if ln.startswith("#### SA1"):
+                    idx = pub_md.splitlines().index(ln)
+                    block = pub_md.splitlines()[idx + 2 : idx + 5]
+                    self.assertTrue(all(b.startswith(">") for b in block if b.strip()), block)
+
+        bad_card_prof = copy.deepcopy(make_valid_profile(self.windows_by_id))
+        bad_card_prof["craft_cards"] = ["not-a-dict"]
+        with tempfile.TemporaryDirectory() as tmp:
+            res_bad_card = build_artifacts(
+                survey=self.survey,
+                profile=bad_card_prof,
+                windows_by_id=self.windows_by_id,
+                sampled_text=self.sampled_text,
+                out_dir=Path(tmp) / "out_bad_card",
+            )
+            self.assertEqual(res_bad_card["status"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

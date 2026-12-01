@@ -33,14 +33,14 @@ STRUCTURAL_DIVIDERS = re.compile(r"^\s*[-=_*~]{4,}\s*$")
 CORRUPTED_CHARS = re.compile(r"[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 VOLUME_PATTERN = re.compile(
-    r"^\s*第[0-9零一二两三四五六七八九十百千万]+卷(?:[\s:：].*)?$", re.MULTILINE
+    r"^\s*第[0-9零〇一二两三四五六七八九十百千万]+卷(?:[\s:：].*)?$", re.MULTILINE
 )
-_VOLUME_PREFIX_RE = re.compile(r"\s*(第[0-9零一二两三四五六七八九十百千万]+卷)")
+_VOLUME_PREFIX_RE = re.compile(r"\s*(第[0-9零〇一二两三四五六七八九十百千万]+卷)")
 
 CHAPTER_PATTERNS = (
     re.compile(
-        r"^\s*(?:第[0-9零一二两三四五六七八九十百千万]+[章节回节折篇]|"
-        r"序章|楔子|尾声|终章|番外[0-9零一二两三四五六七八九十百千万]*)(?:[\s:：].*)?$",
+        r"^\s*(?:第[0-9零〇一二两三四五六七八九十百千万]+[章节回折篇]|"
+        r"序章|楔子|尾声|终章|番外[0-9零〇一二两三四五六七八九十百千万]*)(?:[\s:：].*)?$",
         re.MULTILINE,
     ),
     re.compile(
@@ -127,6 +127,7 @@ def filter_noise(text: str) -> Tuple[str, float, Dict[str, Any]]:
                 removed_lines += 1
                 categories["corrupted_lines"] += 1
                 continue
+            removed_chars += len(line) - len(cleaned_line)
             line = cleaned_line
             stripped = line.strip()
 
@@ -260,4 +261,37 @@ def strip_chapter_headings(text: str) -> str:
             continue
         kept.append(line)
     return "".join(kept)
+
+
+def mask_chapter_headings(text: str) -> str:
+    """Replace heading line characters with spaces of equal length to preserve character offsets."""
+    if not text:
+        return ""
+    out: List[str] = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped and (VOLUME_PATTERN.match(stripped) or any(pat.match(stripped) for pat in CHAPTER_PATTERNS)):
+            if line.endswith("\n"):
+                out.append(" " * (len(line) - 1) + "\n")
+            else:
+                out.append(" " * len(line))
+        else:
+            out.append(line)
+    return "".join(out)
+
+
+_SENT_SPLIT_RE = re.compile(r"[。！？!?]+[”」』\"’']*|\n+")
+_SENT_CONTENT_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
+
+
+def split_sentences(text: str) -> List[str]:
+    """Split Chinese prose into sentences without leaving lone closing quotes as 1-char sentences."""
+    if not text:
+        return []
+    out: List[str] = []
+    for raw in _SENT_SPLIT_RE.split(text):
+        st = raw.strip()
+        if st and _SENT_CONTENT_RE.search(st):
+            out.append(st)
+    return out
 

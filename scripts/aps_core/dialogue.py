@@ -73,7 +73,7 @@ _NAME_CHARS_RE = re.compile(r"^[\u4e00-\u9fa5A-Za-z·]{2,6}$")
 # Strictly match paired quote types within a paragraph so nested quotes stay intact
 # and unclosed quotes cannot swallow chapters.
 QUOTE_RE = re.compile(
-    r'“([^”\n]{1,400})”|「([^」\n]{1,400})」|『([^』\n]{1,400})』|"([^"\n]{1,400})"'
+    r'“([^”\n]{1,2000})”|「([^」\n]{1,2000})」|『([^』\n]{1,2000})』|"([^"\n]{1,2000})"'
 )
 _INNER_PUNCT_RE = re.compile(r"[，。！？…?!,.;；：:]")
 
@@ -97,11 +97,16 @@ def iter_quotes(text: str) -> List[Tuple[int, int, str]]:
     return out
 
 
+def _mask_tag_blacklist(win: str) -> str:
+    masked = win
+    for bad in sorted(TAG_BLACKLIST, key=len, reverse=True):
+        if bad in masked:
+            masked = masked.replace(bad, " " * len(bad))
+    return masked
+
+
 def _has_tag_near(win: str) -> bool:
-    for bad in TAG_BLACKLIST:
-        if bad in win:
-            return False
-    return any(tag in win for tag in _SORTED_TAGS)
+    return any(tag in _mask_tag_blacklist(win) for tag in _SORTED_TAGS)
 
 
 def _is_concept_quote(
@@ -295,37 +300,39 @@ class DialogueAnalyzer:
                 break
         return selected
 
-    def _parse_window(self, win: str) -> Tuple[Optional[str], Optional[str]]:
-        for bad in TAG_BLACKLIST:
-            if bad in win:
-                return None, None
+    def _parse_window(self, win: str, side: str = "left") -> Tuple[Optional[str], Optional[str]]:
+        masked = _mask_tag_blacklist(win)
+        matches: List[Tuple[int, str]] = []
         for tag in _SORTED_TAGS:
-            if tag in win:
-                tag_idx = win.find(tag)
-                candidate_name = win[:tag_idx].strip()
-                candidate_name = re.sub(r"^[，。！？…—\s]+|[，。！？…—\s]+$", "", candidate_name)
-                candidate_name = re.sub(
-                    r"^(?:在|向|对|朝|冲|随着|只听|听到|忽听|便听|却见|只见)",
-                    "",
-                    candidate_name,
-                ).strip()
-                speaker = _accept_speaker_candidate(candidate_name)
-                if speaker:
-                    return speaker, tag
-                stripped = strip_adverb_tail(candidate_name)
-                if stripped != candidate_name:
-                    speaker = _accept_speaker_candidate(stripped)
-                    if speaker:
-                        return speaker, tag
-                return None, tag
-        return None, None
+            idx = masked.rfind(tag) if side == "left" else masked.find(tag)
+            if idx != -1:
+                matches.append((idx, tag))
+        if not matches:
+            return None, None
+        if side == "left":
+            tag_idx, tag = max(matches, key=lambda item: (item[0] + len(item[1]), len(item[1])))
+        else:
+            tag_idx, tag = min(matches, key=lambda item: (item[0], -len(item[1])))
+        candidate_name = win[:tag_idx].strip()
+        candidate_name = re.split(r'[，。！？；：…—“”"「」『』]', candidate_name)[-1].strip()
+        candidate_name = re.sub(
+            r"^(?:在|向|对|朝|冲|随着|只听|听到|忽听|便听|却见|只见)",
+            "",
+            candidate_name,
+        ).strip()
+        speaker = _accept_speaker_candidate(candidate_name)
+        if speaker:
+            return speaker, tag
+        stripped = strip_adverb_tail(candidate_name)
+        if stripped != candidate_name:
+            speaker = _accept_speaker_candidate(stripped)
+            if speaker:
+                return speaker, tag
+        return None, tag
 
     @staticmethod
     def _has_any_tag(win: str) -> bool:
-        for bad in TAG_BLACKLIST:
-            if bad in win:
-                return False
-        return any(tag in win for tag in _SORTED_TAGS)
+        return _has_tag_near(win)
 
     def extract_dialogues(
         self,
@@ -344,7 +351,7 @@ class DialogueAnalyzer:
             chapter_starts = [
                 m.start()
                 for m in re.finditer(
-                    r"^\s*(?:第[0-9零一二两三四五六七八九十百千万]+[章节回卷折篇]|序章|楔子|尾声|终章)",
+                    r"^\s*(?:第[0-9零〇一二两三四五六七八九十百千万]+[章节回卷折篇]|序章|楔子|尾声|终章)",
                     text,
                     re.MULTILINE,
                 )
@@ -385,18 +392,18 @@ class DialogueAnalyzer:
             detected_speaker: Optional[str] = None
             detected_tag: Optional[str] = None
 
-            sp_l, tg_l = self._parse_window(left_window)
+            sp_l, tg_l = self._parse_window(left_window, side="left")
             if tg_l:
                 detected_speaker, detected_tag = sp_l, tg_l
             else:
-                sp_r, tg_r = self._parse_window(right_window)
+                sp_r, tg_r = self._parse_window(right_window, side="right")
                 if tg_r:
                     detected_speaker, detected_tag = sp_r, tg_r
 
             has_tag = bool(detected_tag) or self._has_any_tag(left_window) or self._has_any_tag(right_window)
             if _is_concept_quote(text, start_pos, end_pos, quote_text, self.tag_window, has_tag=has_tag):
                 concept_quote_count += 1
-                if 2 <= len(quote_text) <= 8:
+                if len(quote_text) >= 2:
                     quoted_term_counts[quote_text] += 1
                 continue
 

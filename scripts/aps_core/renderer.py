@@ -15,6 +15,7 @@ from .privacy import (
     scan_public_text,
     validate_desensitization_map,
 )
+from .sampler import build_regular_metric_slices
 from .schema import assess_quality, summarize_reading_coverage, validate_profile
 from .slop_lint import lint_against_baseline
 from .stylometry import compare_to_author_fingerprint
@@ -54,11 +55,15 @@ _REGISTER_AXIS_LABELS: Dict[str, str] = {
 }
 
 
+def _md_cell(val: Any) -> str:
+    return str(val or "").replace("|", "｜").replace("\n", " ").strip()
+
+
 def _sanitize_metrics(
     raw_metrics: Dict[str, Any],
     watchlist: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Strip raw speaker identity lists, raw quoted terms, and watchlist hits before publishing."""
+    """Strip raw speaker identity lists, raw quoted terms, and watchlist/substring hits before publishing."""
     clean = {k: (dict(v) if isinstance(v, dict) else v) for k, v in raw_metrics.items()}
     dlg = clean.get("dialogue_ecology")
     if isinstance(dlg, dict):
@@ -66,10 +71,18 @@ def _sanitize_metrics(
         dlg.pop("low_confidence_candidates", None)
         dlg.pop("quoted_term_counts", None)
     pts = clean.get("prose_texture_signals")
+    watch_terms = [
+        str(w.get("term", "")).strip()
+        for w in (watchlist or [])
+        if len(str(w.get("term", "")).strip()) >= 2
+    ]
     if isinstance(pts, dict) and isinstance(pts.get("top_content_clusters"), dict):
         filtered_clusters = {}
         for word, freq in pts["top_content_clusters"].items():
-            if watchlist and scan_public_text(str(word), watchlist):
+            w_s = str(word)
+            if watchlist and scan_public_text(w_s, watchlist):
+                continue
+            if any(wt in w_s or w_s in wt for wt in watch_terms):
                 continue
             filtered_clusters[word] = freq
         pts["top_content_clusters"] = filtered_clusters
@@ -148,13 +161,25 @@ def _render_markdown(style_profile: Dict[str, Any]) -> str:
     ) or "无显著高频实词"
 
     title_tag = meta.get("work_title") or meta["work_id"]
+    aaudit = val_sum.get("anchor_audit") or {}
+    rcov_sum = val_sum.get("reading_coverage") or {}
+    anchor_str = (
+        f" · 锚点自检：D_HC=`{aaudit.get('stylometry_distance', '-')}` (`{aaudit.get('stylometry_status', '-')}`)"
+        if aaudit
+        else ""
+    )
+    rcov_str = (
+        f" · 精读覆盖：`{rcov_sum.get('covered_windows', 0)}/{rcov_sum.get('total_windows', 0)}` 窗口 (`{rcov_sum.get('coverage_pct', 0)}%`)"
+        if rcov_sum
+        else ""
+    )
     lines: List[str] = [
         f"# 《{title_tag}》风格能力档案（v{SCHEMA_VERSION}）",
         "",
         f"> **标识**：`{meta['work_id']}` · **策略**：`{meta['artifact_policy']}` · **技能版本**：`{meta['skill_version']}`",
         f"> **采样范围**：{meta.get('sample_range_desc', '')}（覆盖 {meta.get('coverage_pct', 0)}%，降噪 {ts.get('noise_ratio_pct', '0.00%')}）",
         f"> **校验摘要**：Schema/内容闸门通过 · 原文证据核验 {val_sum['evidence']['verified'] + val_sum['evidence']['relocated']} 条"
-        f"（跨期：{val_sum['evidence']['cross_era_satisfied']}）· 质量自评：{val_sum['quality']['status']}",
+        f"（跨期：{val_sum['evidence']['cross_era_satisfied']}）{anchor_str}{rcov_str} · 质量自评：{val_sum['quality']['status']}",
         "",
         "---",
         "",
@@ -180,7 +205,7 @@ def _render_markdown(style_profile: Dict[str, Any]) -> str:
         "|---|---|---|",
         f"| 句法节拍 | 全篇平均 {sc.get('avg_sent_len')} 字 / 中位 {sc.get('median_sent_len')} 字（{sc.get('sent_len_bracket')}） | P10–P90: {sc.get('p10_sent_len')}–{sc.get('p90_sent_len')} 字 · IQR {sc.get('iqr_sent_len')} · 短句率 {sc.get('short_sent_ratio_pct')} · 短句簇 {sc.get('short_burst_ratio_pct')} · 纯叙述均长 {sc.get('narration_avg_sent_len')} 字 |",
         f"| 段落呼吸 | 平均段长 {pb.get('avg_para_len')} 字 / 中位 {pb.get('median_para_len')} 字 | 极短段(≤10字) {pb.get('short_para_ratio_pct')} · 长段(≥150字) {pb.get('long_para_ratio_pct')} · 场景切换 {pb.get('scene_switch_density')}/千字 |",
-        f"| 对话生态 | 对话占比 {de.get('dialogue_ratio_pct')} · 均长 {de.get('avg_quote_len')} 字 | 无标签裸对白率 {de.get('bare_dialogue_ratio_pct')} · 道:说比 {de.get('dao_shuo_ratio')} |",
+        f"| 对话生态 | 对话占比 {de.get('dialogue_ratio_pct')}（纯汉字对话 {de.get('pure_han_dialogue_ratio_pct', '-')}） · 均长 {de.get('avg_quote_len')} 字 | 无标签裸对白率 {de.get('bare_dialogue_ratio_pct')} · 道:说比 {de.get('dao_shuo_ratio')} |",
         f"| 标点情绪 | 逗句比 {pv.get('comma_period_ratio')} · 情绪标点 {pv.get('emotion_punc_density')}/千字 | 省略号 {pv.get('ellipsis')}/千字 · 破折号 {pv.get('dash')}/千字 · 感叹 {pv.get('exclamation')}/千字 · 问号 {pv.get('question')}/千字 |",
         f"| 视角描写 | {nd.get('pov_tendency')}（{nd.get('pov_stability')}）· 动作:心理 {nd.get('action_mental_ratio')} | 第三人称(叙述) {nd.get('third_person_count')} vs 第一人称 {nd.get('first_person_count')} · {nd.get('driver_mode')} · 感官 {nd.get('sensory_density')}/千字 |",
         f"| 显式修辞 | 比喻 {er.get('metaphor_density')}/千字 | 反问 {er.get('rhetorical_question_density')}/千字 · 排比 {er.get('parallelism_density')}/千字 |",
@@ -236,7 +261,7 @@ def _render_markdown(style_profile: Dict[str, Any]) -> str:
         for axis in REGISTER_AXES:
             ax = raxes.get(axis) or {}
             lines.append(
-                f"| {_REGISTER_AXIS_LABELS.get(axis, axis)} (`{axis}`) | {ax.get('score', '-')} / 5 | {ax.get('anchor', '')} |"
+                f"| {_REGISTER_AXIS_LABELS.get(axis, axis)} (`{axis}`) | {ax.get('score', '-')} / 5 | {_md_cell(ax.get('anchor', ''))} |"
             )
         lines.append("")
 
@@ -260,7 +285,7 @@ def _render_markdown(style_profile: Dict[str, Any]) -> str:
                 f"- **原著 AI-Slop 基线**（合计 `{slop_base.get('total_rate_per_1k', 0)}`/千字）："
                 f"微表情模板 `{cr.get('micro_expression_cliche', 0)}` · 翻译腔 `{cr.get('translation_and_essay_slop', 0)}` · "
                 f"对称排比 `{cr.get('structural_symmetry_slop', 0)}` · 升华尾句 `{cr.get('abstract_moralizing_ending', 0)}` · "
-                f"节拍均质 `{cr.get('rhythm_flatness', 0)}`/千字"
+                f"节拍均质 `{cr.get('rhythm_flatness', 0)}` · 二阶套路 `{cr.get('second_order_ai_slop', 0)}`/千字"
             )
         lines.append("")
 
@@ -288,10 +313,14 @@ def _render_markdown(style_profile: Dict[str, Any]) -> str:
         )
         lines.append("")
     for anc in anchors:
+        passage_quote_lines = [
+            f"> {ln}" if ln.strip() else ">"
+            for ln in str(anc.get("passage", "")).strip().splitlines()
+        ]
         lines.extend([
             f"#### {anc['id']} · {anc['title']}（场景：`{anc['scene_mode']}`｜{anc['scenario']}）",
             "",
-            f"> {anc['passage']}",
+            *passage_quote_lines,
             "",
             f"- **自校准注解**：{anc['self_calibration_note']}",
             "",
@@ -301,7 +330,7 @@ def _render_markdown(style_profile: Dict[str, Any]) -> str:
     lines.append("")
     for card in cards:
         lines.extend([
-            f"### {card['id']}：{card['name']}（迁移性：{card['transferability'].upper()} / 置信度：{card['confidence'].upper()}）",
+            f"#### {card['id']}：{card['name']}（迁移性：{card['transferability'].upper()} / 置信度：{card['confidence'].upper()}）",
             f"- **行文机理**：{card['mechanism']}",
             f"- **服务契约**：{card['serves_contract']}",
             f"- **触发信号**：{card['trigger']}",
@@ -346,7 +375,7 @@ def _render_markdown(style_profile: Dict[str, Any]) -> str:
     for mode in SCENE_MODES:
         item = sg[mode]
         lines.append(
-            f"| {_SCENE_LABELS[mode]} (`{mode}`) | {item['rhythm_shift']} | {item['dialogue_shift']} | {item['focus']} | {item['avoid']} |"
+            f"| {_SCENE_LABELS[mode]} (`{mode}`) | {_md_cell(item['rhythm_shift'])} | {_md_cell(item['dialogue_shift'])} | {_md_cell(item['focus'])} | {_md_cell(item['avoid'])} |"
         )
     lines.append("")
 
@@ -467,9 +496,10 @@ def build_artifacts(
         "verified": 0, "relocated": 0, "rejected": 0,
         "cross_era_satisfied": False, "cross_era_required": False,
     }
-    if cards_input:
+    dict_cards = [c for c in cards_input if isinstance(c, dict)]
+    if dict_cards:
         verified_cards, evidence_summary, ev_errors, ev_warnings = verify_all_cards_evidence(
-            cards=cards_input,
+            cards=dict_cards,
             windows_by_id=windows_by_id,
             sampled_text=sampled_text,
             era_spans=survey.get("era_spans", []),
@@ -480,18 +510,22 @@ def build_artifacts(
 
     watchlist = survey.get("watchlist", [])
     mapping = profile.get("desensitization_map") or {}
+    private_warnings: List[str] = []
     if not raw_mode:
         map_errors, map_warnings = validate_desensitization_map(mapping, watchlist)
         errors.extend(map_errors)
-        warnings.extend(map_warnings)
+        # Keep unmapped-watchlist warnings out of public validation_summary so raw proper nouns never trigger self-leaks.
+        private_warnings.extend(map_warnings)
 
-        ref_windows = [w.get("text", "") for w in windows_by_id.values()]
+        ref_chunks = [w.get("text", "") for w in windows_by_id.values() if w.get("text")]
+        if sampled_text:
+            ref_chunks.extend(build_regular_metric_slices(sampled_text, slice_chars=3000, max_slices=60))
         for anc in (profile.get("style_anchors") or []):
             if not isinstance(anc, dict):
                 continue
             ptxt = str(anc.get("passage", "")).strip()
             if ptxt:
-                orig = check_demo_originality(ptxt, ref_windows)
+                orig = check_demo_originality(ptxt, ref_chunks)
                 if orig["is_copy_risk"]:
                     errors.append(
                         f"style_anchors[{anc.get('id', '?')}].passage 疑似复现原文（{orig['reason']}）"
@@ -504,7 +538,7 @@ def build_artifacts(
                 for field in ("positive", "negative"):
                     txt = str(demo.get(field, "")).strip()
                     if txt:
-                        orig = check_demo_originality(txt, ref_windows)
+                        orig = check_demo_originality(txt, ref_chunks)
                         if orig["is_copy_risk"]:
                             errors.append(
                                 f"技法卡 {card.get('id', '?')} 的 isomorphic_demo.{field} "
@@ -514,12 +548,12 @@ def build_artifacts(
     if errors:
         _unlink_if_exists(pub_md_path)
         _unlink_if_exists(pub_json_path)
-        err_payload = {"status": "failed", "errors": errors, "warnings": warnings}
+        err_payload = {"status": "failed", "errors": errors, "warnings": warnings + private_warnings}
         atomic_write_json(errors_path, err_payload)
         return {
             "status": "failed",
             "errors": errors,
-            "warnings": warnings,
+            "warnings": warnings + private_warnings,
             "errors_path": str(errors_path),
             "files": {},
         }
@@ -586,12 +620,21 @@ def build_artifacts(
         public_meta["author_name"] = author_name
         public_meta["work_title"] = work_title
 
+    effective_watchlist = list(watchlist)
+    if not raw_mode:
+        seen_terms = {str(item.get("term", "")).strip() for item in watchlist if item.get("term")}
+        for raw_term in mapping.keys():
+            term_s = str(raw_term).strip()
+            if len(term_s) >= 2 and term_s not in seen_terms:
+                seen_terms.add(term_s)
+                effective_watchlist.append({"term": term_s, "suggested_type": "user_mapped_term"})
+
     public_json: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "meta": public_meta,
         "contract": profile["contract"],
         "prose_texture": profile["prose_texture"],
-        "metrics": survey["metrics"] if raw_mode else _sanitize_metrics(survey["metrics"], watchlist),
+        "metrics": survey["metrics"] if raw_mode else _sanitize_metrics(survey["metrics"], effective_watchlist),
         "cross_era": survey.get("cross_era", {}),
         "natural_bands": survey.get("natural_bands", {}),
         "stylometry": survey.get("stylometry", {}),
@@ -616,19 +659,19 @@ def build_artifacts(
 
     public_md = _render_markdown(public_json)
 
-    # Final recursive public-artifact leak audit (fail-closed)
+    # Final recursive public-artifact leak audit (fail-closed) including user-mapped source terms
     if not raw_mode:
-        leaks = scan_public_json(public_json, watchlist) + scan_public_text(public_md, watchlist)
+        leaks = scan_public_json(public_json, effective_watchlist) + scan_public_text(public_md, effective_watchlist)
         if leaks:
             leak_errors = [leak["reason"] for leak in leaks]
             _unlink_if_exists(pub_md_path)
             _unlink_if_exists(pub_json_path)
-            err_payload = {"status": "failed", "errors": leak_errors, "warnings": warnings}
+            err_payload = {"status": "failed", "errors": leak_errors, "warnings": warnings + private_warnings}
             atomic_write_json(errors_path, err_payload)
             return {
                 "status": "failed",
                 "errors": leak_errors,
-                "warnings": warnings,
+                "warnings": warnings + private_warnings,
                 "errors_path": str(errors_path),
                 "files": {},
             }
@@ -643,6 +686,7 @@ def build_artifacts(
         },
         "watchlist": watchlist,
         "desensitization_map": mapping,
+        "private_warnings": private_warnings,
         "reading_coverage": profile.get("reading_coverage", []),
         "verified_cards_raw_evidence": [
             {

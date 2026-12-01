@@ -13,6 +13,14 @@ from .stylometry import compare_to_author_fingerprint
 
 _SCENE_SPLIT_RE = re.compile(r"^\s*(?:-{3,}|={3,}|#{1,6}\s*场景[^\n]*)\s*$", re.M)
 _SCENE_HEADING_RE = re.compile(r"^#{1,6}\s*场景")
+_EXPLICIT_HEADER_LINE_RE = re.compile(r"^(?:#{1,6}\s*\S+|【[^】\n]{1,20}】|场景[0-9一二三四五六七八九十].{0,20})$")
+
+
+def _strip_scene_delimiters(text: str) -> str:
+    """Remove scene separators ('---'/'===') and '# 场景...' headers before prose measurement."""
+    if not text:
+        return ""
+    return _SCENE_SPLIT_RE.sub("", text).strip()
 
 _SCENE_TYPE_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "日常": ("日常", "互动", "探索"),
@@ -55,54 +63,77 @@ BLIND_REVIEW_RUBRIC: Tuple[Dict[str, str], ...] = (
 )
 
 
-def split_trial_scenes(trial_text: str | List[str]) -> List[str]:
-    """Split trial text on standalone '---' / '===' / '# 场景...' delimiters."""
+def split_trial_scenes(trial_text: str | List[str], single_scene: bool = False) -> List[str]:
+    """Split trial text on standalone '---' / '===' / '# 场景...' delimiters (unless single_scene=True)."""
     if isinstance(trial_text, list):
         return [str(p).strip() for p in trial_text if str(p).strip()]
 
     text = str(trial_text)
+    if single_scene:
+        cleaned = text.strip()
+        return [cleaned] if cleaned else []
+
     parts: List[str] = []
     pending_heading = ""
     last = 0
     for match in _SCENE_SPLIT_RE.finditer(text):
         segment = text[last : match.start()]
         delimiter = match.group(0).strip()
-        if segment.strip() or parts or pending_heading:
+        if segment.strip():
             parts.append(f"{pending_heading}\n{segment}" if pending_heading else segment)
-        pending_heading = delimiter if _SCENE_HEADING_RE.match(delimiter) else ""
+            pending_heading = ""
+        if _SCENE_HEADING_RE.match(delimiter):
+            pending_heading = delimiter
         last = match.end()
     tail = text[last:]
-    parts.append(f"{pending_heading}\n{tail}" if pending_heading else tail)
+    if tail.strip():
+        parts.append(f"{pending_heading}\n{tail}" if pending_heading else tail)
+    elif pending_heading and parts:
+        # Stray trailing scene heading without body: ignore cleanly rather than inventing a 0-char scene
+        pass
     return [p.strip() for p in parts if p and p.strip()]
 
 
-def check_scene_contract(scenes: List[str]) -> Dict[str, Any]:
-    """Require 2-3 scenes, >=800 chars each, and >=2 scene types when labelled."""
+def check_scene_contract(scenes: List[str], single_scene: bool = False) -> Dict[str, Any]:
+    """Require 2-3 scenes >=800 chars (or 1 scene >=600 chars in single_scene held-out mode)."""
     issues: List[str] = []
-    if not (2 <= len(scenes) <= 3):
-        issues.append(f"试写场景数须为 2–3 个（以 '---' 或 '# 场景' 分隔），实际 {len(scenes)} 个")
-    for idx, scene in enumerate(scenes, 1):
-        if len(scene) < 800:
-            issues.append(f"场景 {idx} 不足 800 字（实际 {len(scene)} 字）")
+    if single_scene:
+        if len(scenes) < 1:
+            issues.append("单场景回测须至少包含 1 个有效场景")
+        for idx, scene in enumerate(scenes, 1):
+            body_len = len(_strip_scene_delimiters(scene))
+            if body_len < 600:
+                issues.append(f"场景 {idx} 不足 600 字（实际 {body_len} 字）")
+    else:
+        if not (2 <= len(scenes) <= 3):
+            issues.append(f"试写场景数须为 2–3 个（以 '---' 或 '# 场景' 分隔），实际 {len(scenes)} 个")
+        for idx, scene in enumerate(scenes, 1):
+            body_len = len(_strip_scene_delimiters(scene))
+            if body_len < 800:
+                issues.append(f"场景 {idx} 不足 800 字（实际 {body_len} 字）")
 
     labels: List[Optional[str]] = []
     for scene in scenes:
-        head = scene[:40]
+        first_line = next((ln.strip() for ln in scene.splitlines() if ln.strip()), "")
+        # Only inspect scene-type keywords on explicit heading lines (never misread body prose)
         found = None
-        for tname, kws in _SCENE_TYPE_KEYWORDS.items():
-            if any(kw in head for kw in kws):
-                found = tname
-                break
+        if _EXPLICIT_HEADER_LINE_RE.match(first_line):
+            for tname, kws in _SCENE_TYPE_KEYWORDS.items():
+                if any(kw in first_line for kw in kws):
+                    found = tname
+                    break
         labels.append(found)
 
     distinct_labels = sorted({lbl for lbl in labels if lbl is not None})
-    if any(lbl is not None for lbl in labels) and len(distinct_labels) < 2:
+    typed_count = sum(1 for lbl in labels if lbl is not None)
+    if not single_scene and typed_count >= 2 and len(distinct_labels) < 2:
         issues.append(f"已标注场景类型但覆盖不足 2 类（当前仅：{', '.join(distinct_labels)}）")
 
     return {
         "scene_count": len(scenes),
-        "char_counts": [len(s) for s in scenes],
+        "char_counts": [len(_strip_scene_delimiters(s)) for s in scenes],
         "detected_types": labels,
+        "single_scene_mode": single_scene,
         "issues": issues,
         "passed": len(issues) == 0,
     }
@@ -177,19 +208,23 @@ def evaluate_card_in_text(
 
     status = "marker_detected"
     notes = f"检测到表层标记：{'、'.join(hits[:3])}"
-    if profile == "ellipsis" and text.count("……") > max(3, len(text) // 350):
+    ell_cnt = text.count("……") + text.count("...")
+    dsh_cnt = text.count("——") + text.count("--")
+    if profile == "ellipsis" and ell_cnt > max(3, len(text) // 350):
         status = "deformed"
         notes = "省略号密度过高，疑似发生技法退化"
-    elif profile == "dash" and text.count("——") > max(3, len(text) // 350):
+    elif profile == "dash" and dsh_cnt > max(3, len(text) // 350):
         status = "deformed"
         notes = "破折号密度过高，疑似发生技法退化"
     elif profile == "dialogue_tag" and reference_metrics:
-        freqs = ((reference_metrics.get("dialogue_ecology") or {}).get("tag_frequencies")) or {}
-        if isinstance(freqs, dict) and freqs:
-            top_tag = max(sorted(freqs), key=lambda k: freqs[k])
-            if top_tag and top_tag not in text:
-                status = "marker_missing"
-                notes = f"主力对话标签「{top_tag}」在试写中缺失"
+        card_blob = f"{card.get('name', '')} {card.get('mechanism', '')} {card.get('trigger', '')}"
+        if "无标签" not in card_blob and "裸对白" not in card_blob:
+            freqs = ((reference_metrics.get("dialogue_ecology") or {}).get("tag_frequencies")) or {}
+            if isinstance(freqs, dict) and freqs:
+                top_tag = max(sorted(freqs), key=lambda k: freqs[k])
+                if top_tag and top_tag not in text:
+                    status = "marker_missing"
+                    notes = f"主力对话标签「{top_tag}」在试写中缺失"
 
     return {"id": cid, "name": name, "status": status, "notes": notes}
 
@@ -215,6 +250,7 @@ def _build_revision_directives(
     rhythm_rows: List[Dict[str, Any]],
     stylometry_audit: Dict[str, Any],
     deformed_cards: List[Dict[str, str]],
+    baseline_not_beaten: bool = False,
 ) -> List[str]:
     """Synthesize 3-6 prioritized, concrete surgical rewrite directives for the next refinement round."""
     directives: List[str] = []
@@ -222,6 +258,13 @@ def _build_revision_directives(
         directives.append(f"[格式红线] {'; '.join(scene_contract.get('issues') or [])}")
     if copy_check.get("is_copy_risk"):
         directives.append(f"[防抄袭红线] 重写与原文重合片段：{copy_check.get('reason', '')}")
+    if baseline_not_beaten:
+        b_dist = stylometry_audit.get("baseline_distance")
+        t_dist = stylometry_audit.get("distance")
+        if b_dist is not None and t_dist is not None:
+            directives.append(f"[A/B 基线未胜出] 试写 D_HC={t_dist} 未严格低于基线 {b_dist}，须按下方特征压低溢出并补回骨架。")
+        else:
+            directives.append("[A/B 基线未胜出] 已开启 --require-beat-baseline，但未提供有效 --baseline 基线文本。")
 
     for fc in slop_audit.get("flagged_categories", [])[:2]:
         samples = fc.get("samples") or []
@@ -234,7 +277,7 @@ def _build_revision_directives(
                 f"[硬节拍修复·{r['metric']}] 当前 {r['trial']} 偏离允许区间 {r['threshold']}（基准 {r['reference']}），请针对性增减短句或分段切换。"
             )
 
-    if stylometry_audit.get("available") and stylometry_audit.get("status") in ("failed", "advisory"):
+    if stylometry_audit.get("available") and (baseline_not_beaten or stylometry_audit.get("status") in ("failed", "advisory")):
         over = stylometry_audit.get("top_overused") or []
         under = stylometry_audit.get("top_underused") or []
         if over:
@@ -315,32 +358,38 @@ def run_calibration(
     baseline_text: Optional[str] = None,
     prev_report: Optional[Dict[str, Any]] = None,
     strict_stylometry: bool = False,
+    single_scene: bool = False,
+    require_beat_baseline: bool = False,
 ) -> Dict[str, Any]:
     """Run tiered calibration, Hellinger-Cosine stylometry, anti-slop lint, baseline A/B, and Critic-Refiner delta."""
-    scenes = split_trial_scenes(trial_text)
-    scene_contract = check_scene_contract(scenes)
+    scenes = split_trial_scenes(trial_text, single_scene=single_scene)
+    scene_contract = check_scene_contract(scenes, single_scene=single_scene)
+
+    clean_trial = _strip_scene_delimiters(trial_text)
+    clean_baseline = _strip_scene_delimiters(baseline_text) if baseline_text else None
 
     ref_metrics = style_profile.get("metrics") or {}
     bands = style_profile.get("natural_bands") or {}
     stylo_fp = style_profile.get("stylometry") or {}
     slop_baseline = style_profile.get("slop_baseline") or {}
 
-    trial_metrics = analyze_text(trial_text)
-    baseline_metrics = analyze_text(baseline_text) if baseline_text else None
+    trial_metrics = analyze_text(clean_trial)
+    baseline_metrics = analyze_text(clean_baseline) if clean_baseline else None
 
     per_scene_metrics: List[Dict[str, Any]] = []
     for idx, scene in enumerate(scenes, 1):
-        sm = analyze_text(scene)
+        clean_sc = _strip_scene_delimiters(scene)
+        sm = analyze_text(clean_sc)
         per_scene_metrics.append({
             "scene": idx,
-            "chars": len(scene),
+            "chars": len(clean_sc),
             "avg_sent_len": sm["sentence_cadence"]["avg_sent_len"],
             "short_sent_ratio_pct": sm["sentence_cadence"]["short_sent_ratio_pct"],
             "dialogue_ratio_pct": sm["dialogue_ecology"]["dialogue_ratio_pct"],
             "bare_dialogue_ratio_pct": sm["dialogue_ecology"]["bare_dialogue_ratio_pct"],
         })
 
-    copy_check = check_copy_risk(trial_text, reference_windows)
+    copy_check = check_copy_risk(clean_trial, reference_windows)
 
     rhythm_rows: List[Dict[str, Any]] = []
     baseline_rows: List[Dict[str, Any]] = []
@@ -438,22 +487,36 @@ def run_calibration(
             })
 
     craft_checks = [
-        evaluate_card_in_text(card, trial_text, ref_metrics)
+        evaluate_card_in_text(card, clean_trial, ref_metrics)
         for card in (style_profile.get("craft_cards") or [])
     ]
     deformed_cards = [c for c in craft_checks if c["status"] == "deformed"]
     for dc in deformed_cards:
         reasons.append(f"技法 {dc['id']}({dc['name']}) 发生退化：{dc['notes']}")
 
-    stylometry_audit = compare_to_author_fingerprint(trial_text, stylo_fp, top_k=5)
-    if baseline_text and stylometry_audit.get("available"):
-        base_stylo = compare_to_author_fingerprint(baseline_text, stylo_fp, top_k=3)
+    stylometry_audit = compare_to_author_fingerprint(clean_trial, stylo_fp, top_k=5)
+    if clean_baseline and stylometry_audit.get("available"):
+        base_stylo = compare_to_author_fingerprint(clean_baseline, stylo_fp, top_k=3)
         b_dist = base_stylo.get("distance")
         t_dist = stylometry_audit.get("distance")
         stylometry_audit["baseline_distance"] = b_dist
-        if b_dist is not None and t_dist is not None and b_dist > 0:
-            stylometry_audit["distance_reduction_pct"] = round((b_dist - t_dist) * 100.0 / b_dist, 1)
+        if b_dist is not None and t_dist is not None:
             stylometry_audit["converged_vs_baseline"] = t_dist < b_dist
+            if b_dist > 0:
+                stylometry_audit["distance_reduction_pct"] = round((b_dist - t_dist) * 100.0 / b_dist, 1)
+            else:
+                stylometry_audit["distance_reduction_pct"] = 0.0 if t_dist == 0 else -100.0
+
+    baseline_not_beaten = False
+    if require_beat_baseline:
+        if not clean_baseline:
+            baseline_not_beaten = True
+            reasons.append("开启了 --require-beat-baseline 但未提供有效的 --baseline 基线文本")
+        elif stylometry_audit.get("available") and stylometry_audit.get("converged_vs_baseline") is False:
+            baseline_not_beaten = True
+            reasons.append(
+                f"A/B 基线对比未胜出：试写 D_HC={stylometry_audit.get('distance')} 未优于无风格基线 {stylometry_audit.get('baseline_distance')}"
+            )
 
     if stylometry_audit.get("available"):
         st_status = stylometry_audit["status"]
@@ -466,9 +529,9 @@ def run_calibration(
                 f"法医文风距离提示：D_HC={stylometry_audit['distance']}，处于作者自相似带边缘"
             )
 
-    slop_audit = lint_against_baseline(trial_text, slop_baseline)
-    if baseline_text:
-        base_slop = lint_against_baseline(baseline_text, slop_baseline)
+    slop_audit = lint_against_baseline(clean_trial, slop_baseline)
+    if clean_baseline:
+        base_slop = lint_against_baseline(clean_baseline, slop_baseline)
         slop_audit["baseline_excess_hits"] = base_slop.get("excess_hits", 0)
         slop_audit["baseline_excess_rate_per_1k"] = base_slop.get("excess_rate_per_1k", 0.0)
 
@@ -490,6 +553,7 @@ def run_calibration(
         rhythm_rows=rhythm_rows,
         stylometry_audit=stylometry_audit,
         deformed_cards=deformed_cards,
+        baseline_not_beaten=baseline_not_beaten,
     )
 
     convergence_delta = (
@@ -529,6 +593,7 @@ def run_calibration(
         and all(r["status"] != "failed" for r in rhythm_rows)
         and (not deformed_cards)
         and (not stylo_failed)
+        and (not baseline_not_beaten)
         and (slop_audit["status"] != "failed")
     )
 

@@ -2,7 +2,6 @@
 """Quote verification against corpus/windows with exact offset era re-derivation."""
 from __future__ import annotations
 
-import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import ERA_ID_TO_LABEL
@@ -152,15 +151,24 @@ def verify_quote_in_corpus(
     if pos != -1:
         global_offset = s_map[pos]
         actual_eid, actual_era = _era_for_offset(global_offset, era_spans)
-        # Find enclosing window if any
-        matched_wid = window_id
+        # Find enclosing window if any; otherwise do not falsely echo declared window_id
+        matched_wid = ""
         for wid, win in sorted(windows_by_id.items()):
             if win.get("start", 0) <= global_offset < win.get("end", 0):
                 matched_wid = wid
                 break
+        if not matched_wid:
+            matched_wid = "SLICE"
+            for span in era_spans:
+                sp = int(span.get("start", 0))
+                ep = int(span.get("end", 0))
+                if sp <= global_offset < ep and span.get("chapter_id"):
+                    matched_wid = str(span["chapter_id"])
+                    break
+        status = "relocated" if matched_wid != window_id else "verified"
         return {
-            "status": "relocated" if matched_wid != window_id else "verified",
-            "reason": "来自采样语料切片" if matched_wid == window_id else f"重定位至语料偏移 {global_offset}",
+            "status": status,
+            "reason": "来自声明窗口内采样切片" if status == "verified" else f"重定位至 {matched_wid}（语料偏移 {global_offset}）",
             "window_id": matched_wid,
             "actual_era_id": actual_eid,
             "actual_era": actual_era,
@@ -202,10 +210,13 @@ def verify_all_cards_evidence(
     seen_quotes: Dict[str, str] = {}
 
     for card in cards:
+        if not isinstance(card, dict):
+            continue
         cid = str(card.get("id", "?"))
         refs = card.get("evidence_refs") or []
         verified_refs: List[Dict[str, Any]] = []
         valid_eras_in_card = set()
+        seen_in_card = set()
 
         for ref in refs:
             if not isinstance(ref, dict):
@@ -216,6 +227,10 @@ def verify_all_cards_evidence(
             note = str(ref.get("note", "")).strip()
 
             norm_q = normalize_quote(quote)
+            if norm_q and norm_q in seen_in_card:
+                errors.append(f"技法卡 {cid} 内部重复引用了同一条原文证据，请提供至少 2 条不同锚点")
+            elif norm_q:
+                seen_in_card.add(norm_q)
             if norm_q and norm_q in seen_quotes and seen_quotes[norm_q] != cid:
                 errors.append(
                     f"技法卡 {cid} 与 {seen_quotes[norm_q]} 重复引用了同一条原文证据，请为每张卡挑选独立锚点"

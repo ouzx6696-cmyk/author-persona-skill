@@ -81,6 +81,19 @@ class MetricsAndDialogueTests(unittest.TestCase):
         self.assertEqual(speakers["顾清"]["tone_type"], "疑问型")
         self.assertIn("先看", speakers["沈砚"]["opening_words"])
 
+    def test_closing_quote_sentence_split_no_env_di_and_blacklist_masking(self):
+        # Closing quote should NOT create 1-char orphan "”" sentences
+        text = '“有。”\n“在哪？”\n他说道：“好，先走。”\n'
+        m = analyze_text(text)
+        self.assertEqual(m["text_summary"]["total_sentences"], 3)
+        self.assertGreater(m["dialogue_ecology"]["pure_han_dialogue_ratio"], 0.2)
+
+        # Grammatical particle "地" must NOT inflate env_count; "知道" before "说道" must NOT abort tag detection
+        adv_text = '他慢慢地、轻轻地、缓缓地推开木门。\n他早就知道，轻声说道：“别动。”\n'
+        m2 = analyze_text(adv_text)
+        self.assertEqual(m2["narration_and_description"]["env_count"], 0)
+        self.assertIn("说道", m2["dialogue_ecology"]["tag_frequencies"])
+
     def test_simile_guards_and_cross_era_matrix(self):
         self.assertFalse(is_simile_sentence("如果明天天气不好，我们就留下来"))
         self.assertFalse(is_simile_sentence("他十年如一日地练习基本功"))
@@ -107,6 +120,29 @@ class MetricsAndDialogueTests(unittest.TestCase):
         matrix = build_cross_era_matrix(windows)
         self.assertEqual(matrix["era_count"], 3)
         self.assertEqual(len(matrix["dimensions"]), 6)
+
+    def test_quoted_heading_clause_speaker_and_longest_first_mental_verbs(self):
+        # Quoted chapter heading must NOT be counted as dialogue
+        quoted_heading = "第1章 “血色黄昏”\n\n他推开铁门走进院子。\n"
+        qm = analyze_text(quoted_heading)
+        self.assertEqual(qm["dialogue_ecology"]["dialogue_ratio"], 0.0)
+        self.assertEqual(qm["dialogue_ecology"]["pure_han_dialogue_ratio"], 0.0)
+
+        # Clause-preceded speaker extraction (needs >=2 occurrences for candidate listing)
+        dlg_text = (
+            "他点点头，沈砚道：“走吧。”\n"
+            "他放下茶杯，沈砚道：“别急。”\n"
+            "“别动。”老周道：“快走。”\n"
+        )
+        dlg = DialogueAnalyzer().extract_dialogues(dlg_text)
+        sp_names = {sp["name"] for sp in dlg["high_confidence_speakers"]} | set(dlg["low_confidence_candidates"])
+        self.assertIn("沈砚", sp_names)
+        self.assertIn("老周", sp_names)
+
+        # Longest-first mental verb matching: "心想" must count as 1 (tying action "推" -> ratio=1.0 instead of 0.0)
+        am_text = "他推开木门心想不对。\n"
+        am = analyze_text(am_text)
+        self.assertEqual(am["narration_and_description"]["action_mental_ratio"], 1.0)
 
 
 if __name__ == "__main__":

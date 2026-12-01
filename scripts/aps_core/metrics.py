@@ -7,10 +7,10 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
 from .dialogue import DialogueAnalyzer, strip_dialogues
-from .io_corpus import filter_noise, strip_chapter_headings
+from .io_corpus import filter_noise, mask_chapter_headings, split_sentences, strip_chapter_headings
 from .rhetoric import count_parallelisms, count_rhetorical_questions, count_similes
 
-_SENT_SPLIT_RE = re.compile(r"[。！？\n]+")
+_HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _CLAUSE_SPLIT_RE = re.compile(r"[，；、,;]")
 _FOUR_CHAR_RUN_RE = re.compile(r"(?<![\u4e00-\u9fa5])[\u4e00-\u9fa5]{4}(?![\u4e00-\u9fa5])")
 _LITERARY_PARTICLE_RE = re.compile(
@@ -49,7 +49,7 @@ _MENTAL_VERBS = (
 
 _ENV_WORDS = (
     "风", "雨", "雷", "云", "雾", "光", "影", "山", "水", "林", "石", "树", "月", "日",
-    "星", "夜", "殿", "阁", "峰", "海", "江", "河", "天", "地", "寒", "热", "冷", "暖",
+    "星", "夜", "殿", "阁", "峰", "海", "江", "河", "天", "大地", "泥地", "雪地", "寒", "热", "冷", "暖",
 )
 
 _SENSORY_WORDS = (
@@ -62,6 +62,12 @@ _SENSORY_WORDS = (
     # 嗅觉与味觉
     "血腥", "苦涩", "甘甜", "腥甜", "焦糊", "刺鼻", "清香", "清冽", "咸湿", "醇厚", "呛人", "铁锈", "微酸", "油腻",
 )
+
+_ACTION_RE = re.compile("|".join(sorted((re.escape(w) for w in _ACTION_VERBS), key=len, reverse=True)))
+_MENTAL_RE = re.compile("|".join(sorted((re.escape(w) for w in _MENTAL_VERBS), key=len, reverse=True)))
+_ENV_RE = re.compile("|".join(sorted((re.escape(w) for w in _ENV_WORDS), key=len, reverse=True)))
+_SENSORY_RE = re.compile("|".join(sorted((re.escape(w) for w in _SENSORY_WORDS), key=len, reverse=True)))
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fa5]{2,}")
 
 _SENT_BRACKETS: Tuple[Tuple[Optional[float], str], ...] = (
     (18.0, "极短 (高频快节奏/碎片推进)"),
@@ -163,7 +169,7 @@ def _short_burst_ratio(sentence_lens: List[int], max_len: int = 12, min_run: int
 
 
 def _split_sentences(text: str) -> List[str]:
-    return [s.strip() for s in _SENT_SPLIT_RE.split(text) if s.strip()]
+    return split_sentences(text)
 
 
 def _extract_content_clusters(
@@ -189,7 +195,14 @@ def _extract_content_clusters(
     def _is_name(w: str) -> bool:
         return any(name in w or w in name for name in speaker_names)
 
-    word_freq: Counter[str] = Counter(re.findall(r"[\u4e00-\u9fa5]{2,3}", clean_text))
+    word_freq: Counter[str] = Counter()
+    for run_m in _CJK_RUN_RE.finditer(clean_text):
+        run = run_m.group(0)
+        rlen = len(run)
+        for n in (2, 3):
+            if rlen >= n:
+                for idx in range(rlen - n + 1):
+                    word_freq[run[idx : idx + n]] += 1
     min_freq = max(3, total_chars // 4000)
     covered = bytearray(len(clean_text))
     clusters: Dict[str, int] = {}
@@ -221,10 +234,25 @@ def analyze_text(
     else:
         raw_clean, _nr, noise_stats = filter_noise(raw_text)
 
-    # Run dialogue extraction on raw_clean first so chapters_meta offsets and
-    # auto-detected chapter boundaries stay 100% aligned; then strip headings
-    # for body-level sentence/paragraph/texture statistics.
-    dialogue_data = DialogueAnalyzer().extract_dialogues(raw_clean, chapters_meta)
+    eff_chapters = chapters_meta
+    if eff_chapters is None:
+        starts = [
+            m.start()
+            for m in re.finditer(
+                r"^\s*(?:第[0-9零〇一二两三四五六七八九十百千万]+[章节回卷折篇]|序章|楔子|尾声|终章)",
+                raw_clean,
+                re.MULTILINE,
+            )
+        ]
+        if len(starts) >= 2:
+            eff_chapters = [
+                {"start": starts[i], "end": starts[i + 1] if i + 1 < len(starts) else len(raw_clean)}
+                for i in range(len(starts))
+            ]
+
+    # Run dialogue extraction on heading-masked text so chapters_meta offsets
+    # stay aligned while quoted chapter titles cannot pollute dialogue stats.
+    dialogue_data = DialogueAnalyzer().extract_dialogues(mask_chapter_headings(raw_clean), eff_chapters)
     clean_text = strip_chapter_headings(raw_clean)
 
     total_chars = len(clean_text)
@@ -238,6 +266,12 @@ def analyze_text(
     # 1. Separate pure narration from dialogue spans
     narration_text = strip_dialogues(clean_text)
     narration_chars = len(re.sub(r"\s+", "", narration_text))
+    total_han_chars = len(_HAN_RE.findall(clean_text))
+    narr_han_chars = len(_HAN_RE.findall(narration_text))
+    dlg_han_chars = max(0, total_han_chars - narr_han_chars)
+    pure_han_dlg_ratio = round(dlg_han_chars / max(total_han_chars, 1), 4)
+    dialogue_data["pure_han_dialogue_ratio"] = pure_han_dlg_ratio
+    dialogue_data["pure_han_dialogue_ratio_pct"] = f"{pure_han_dlg_ratio * 100:.2f}%"
 
     # 2. Sentence cadence (all vs pure narration)
     all_sentences = _split_sentences(clean_text)
@@ -314,10 +348,10 @@ def analyze_text(
     env_count = 0
     sensory_hits = 0
     for sent in narr_sentences:
-        a = sum(sent.count(v) for v in _ACTION_VERBS)
-        m = sum(sent.count(v) for v in _MENTAL_VERBS)
-        e = sum(sent.count(v) for v in _ENV_WORDS)
-        sensory_hits += sum(sent.count(v) for v in _SENSORY_WORDS)
+        a = len(_ACTION_RE.findall(sent))
+        m = len(_MENTAL_RE.findall(sent))
+        e = len(_ENV_RE.findall(sent))
+        sensory_hits += len(_SENSORY_RE.findall(sent))
         if e > max(a, m) and e >= 2:
             env_count += 1
             continue
@@ -466,6 +500,7 @@ def _empty_metrics(noise_stats: Dict[str, Any]) -> Dict[str, Any]:
         "dialogue_ecology": {
             "total_quotes": 0, "dialogue_chars": 0,
             "dialogue_ratio": 0.0, "dialogue_ratio_pct": "0.00%",
+            "pure_han_dialogue_ratio": 0.0, "pure_han_dialogue_ratio_pct": "0.00%",
             "avg_quote_len": 0.0,
             "bare_dialogue_count": 0, "bare_dialogue_ratio": 0.0, "bare_dialogue_ratio_pct": "0.0%",
             "concept_quote_count": 0, "quoted_term_counts": {},
@@ -586,7 +621,7 @@ def is_valid_metric_anchor(anchor: str, metrics: Optional[Dict[str, Any]] = None
     if not parts or parts[0] not in VALID_METRIC_PREFIXES:
         return False
     if parts[0] == "cross_era":
-        return True
+        return parts == ["cross_era"] or (len(parts) == 2 and parts[1] in ("eras", "dimensions", "era_count"))
     if metrics is None:
         return len(parts) >= 2
     val = dig_metric(metrics, tuple(parts))

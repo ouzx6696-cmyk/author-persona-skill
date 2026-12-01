@@ -240,6 +240,36 @@ def ngram_overlap_ratio(candidate: str, reference: str, n: int = 5) -> float:
     return hits / max(1, total)
 
 
+def _exact_lcs_via_5gram_seeds(candidate: str, reference: str) -> int:
+    """Exact LCS >= 5 via 5-gram indexing and maximal leftward/rightward extension (no 4500-char cutoff)."""
+    n = 5
+    if len(candidate) < n or len(reference) < n:
+        return 0
+    ref_index: Dict[str, List[int]] = {}
+    for j in range(len(reference) - n + 1):
+        gram = reference[j : j + n]
+        ref_index.setdefault(gram, []).append(j)
+
+    best = 0
+    cand_len = len(candidate)
+    ref_len = len(reference)
+    for i in range(cand_len - n + 1):
+        gram = candidate[i : i + n]
+        positions = ref_index.get(gram)
+        if not positions:
+            continue
+        for j in positions:
+            # Start only at left-maximal seeds to avoid O(L^2) redundant work
+            if i > 0 and j > 0 and candidate[i - 1] == reference[j - 1]:
+                continue
+            k = n
+            while i + k < cand_len and j + k < ref_len and candidate[i + k] == reference[j + k]:
+                k += 1
+            if k > best:
+                best = k
+    return best
+
+
 def check_copy_risk(
     candidate_text: str,
     reference_windows: Optional[List[str]] = None,
@@ -247,7 +277,7 @@ def check_copy_risk(
     five_gram_threshold: float = 0.35,
     seven_gram_threshold: float = 0.15,
 ) -> Dict[str, Any]:
-    """Compare candidate against EVERY reference window individually (no 20k truncation blindspot)."""
+    """Compare candidate against EVERY reference window individually (no 20k or 4.5k truncation blindspot)."""
     refs = [r for r in (reference_windows or []) if r]
     if not refs or not candidate_text:
         return {
@@ -267,8 +297,15 @@ def check_copy_risk(
         clean_ref = re.sub(r"\s+", "", ref)
         if not clean_ref:
             continue
-        lcs = longest_common_substring_len(cand, clean_ref, limit=4000)
         ov5 = ngram_overlap_ratio(cand, clean_ref, 5)
+        if ov5 == 0.0 and len(cand) >= 5 and len(clean_ref) >= 5:
+            # Zero shared 5-grams implies LCS < 5; skip without losing exactness.
+            continue
+        lcs = (
+            _exact_lcs_via_5gram_seeds(cand, clean_ref)
+            if (len(cand) >= 5 and len(clean_ref) >= 5)
+            else longest_common_substring_len(cand, clean_ref, limit=4500)
+        )
         ov7 = ngram_overlap_ratio(cand, clean_ref, 7)
         if lcs > best_lcs:
             best_lcs = lcs

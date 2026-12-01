@@ -131,6 +131,28 @@ class EvidenceAndPrivacyTests(unittest.TestCase):
         )
         self.assertTrue(demo_res["is_copy_risk"])
 
+    def test_copy_risk_after_4500_chars_and_outside_window_relocation(self):
+        ref_windows = [w["text"] for w in self.windows_by_id.values()]
+        # Append 120 chars verbatim reference AFTER char 5000 (past legacy 4500-char DP limit)
+        filler = ("风雪吹过长街，青石板上落了半寸新雪，铁匠熄灭炉火回家。" * 220)[:5200]
+        copied_tail = "".join(ref_windows[0].splitlines()[:6])
+        res_late = check_copy_risk(filler + copied_tail, ref_windows)
+        self.assertTrue(res_late["is_copy_risk"])
+        self.assertGreaterEqual(res_late["longest_match"], 40)
+
+        # Quote outside declared windows must NOT preserve false window_id as 'verified'
+        unique_outside = "沈砚低声道：“这是独立于任何精读窗口之外的第999号暗号。”"
+        augmented_sampled = self.sampled_text + "\n第99章 外章\n" + unique_outside + "\n"
+        ev = verify_quote_in_corpus(
+            window_id="W01",
+            quote=unique_outside,
+            windows_by_id=self.windows_by_id,
+            sampled_text=augmented_sampled,
+            era_spans=self.survey["era_spans"],
+        )
+        self.assertEqual(ev["status"], "relocated")
+        self.assertNotEqual(ev["window_id"], "W01")
+
 
 if __name__ == "__main__":
     unittest.main()

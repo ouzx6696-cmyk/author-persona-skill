@@ -108,7 +108,7 @@ def compile_persona_prompt(
         "## 四、核心节拍护栏（4 条可执行基准）",
         f"1. **句长与连发**：全篇句均 {sc.get('avg_sent_len')} 字{_band_str(bands, 'avg_sent_len', 1.0, ' 字', 1)}，短句率 {sc.get('short_sent_ratio_pct')}{_band_str(bands, 'short_sent_ratio', 100.0, '%', 1)}，纯叙述均长 {sc.get('narration_avg_sent_len')} 字，短句连发簇占比 {sc.get('short_burst_ratio_pct')}。",
         f"2. **段落呼吸**：平均段长 {pb.get('avg_para_len')} 字{_band_str(bands, 'avg_para_len', 1.0, ' 字', 1)}，极短段（≤10 字）占比 {pb.get('short_para_ratio_pct')}。",
-        f"3. **对白生态**：对话占比 {de.get('dialogue_ratio_pct')}，无标签裸对白率 {de.get('bare_dialogue_ratio_pct')}，主力对话标签 {tag_line}。",
+        f"3. **对白生态**：对话占比 {de.get('dialogue_ratio_pct')}（纯汉字对话 {de.get('pure_han_dialogue_ratio_pct', '-')}），无标签裸对白率 {de.get('bare_dialogue_ratio_pct')}，主力对话标签 {tag_line}。",
         f"4. **视角与驱动**：{nd.get('pov_tendency')}（{nd.get('driver_mode')}，动作:心理比 {nd.get('action_mental_ratio')}）。",
         "",
     ])

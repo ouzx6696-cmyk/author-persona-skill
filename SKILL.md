@@ -7,10 +7,13 @@ description: >-
   Hellinger-Cosine Delta & author-aware anti-slop linting, and exports standalone downstream writer
   skills. Trigger whenever the user asks to analyze a novel's writing style, extract an author's
   craft techniques, build a writer persona, check style imitation fidelity, or package an author
-  style into an installable writing skill.
+  style into an installable writing skill or downstream style pack.
+compatibility: "Python 3.10+ (stdlib only)"
+metadata:
+  version: "13.1.0"
 ---
 
-# Author Persona Skill (v13.0)
+# Author Persona Skill (v13.1)
 
 把一部小说解构为**脱敏、可量化证伪、可导出为独立写作 Skill** 的行文机制蓝图。
 
@@ -72,18 +75,25 @@ python ./scripts/aps.py build <work_dir> --profile <work_dir>/profile.json --out
 ### Phase 5 · 分身编译与 Critic-Refiner 校准闭环
 
 1. **编译作家分身提示词**：`python ./scripts/aps.py persona <out_dir>/style_profile.json --scene conflict --out <out_dir>/persona_conflict.md`
-2. **A/B 对照与迭代收敛**：参照 [保真校准指南](./references/calibration-guide.md)，用留出章节纯梗概或异题材探针生成无风格基线与分身试写，执行 Hellinger-Cosine 文风距离 + 分层节拍 + 原著豁免 Anti-Slop 校验，并按 `revision_directives` 最多精修 2 轮（支持 `--prev` 验证收敛）：
+2. **A/B 对照与迭代收敛**：参照 [保真校准指南](./references/calibration-guide.md)，用留出章节纯梗概（可加 `--single-scene` / `--held-out`）或跨题材探针生成无风格基线与分身试写，执行 Hellinger-Cosine 文风距离 + 分层节拍 + 原著豁免 Anti-Slop 校验（加 `--require-beat-baseline` 强制 $D_{\text{HC}}$ 严格优于基线），并按 `revision_directives` 最多精修 2 轮（支持 `--prev` 验证收敛）：
 
 ```bash
-python ./scripts/aps.py calibrate --profile-json <out_dir>/style_profile.json --trial <trial.txt> --baseline <baseline.txt> --work-dir <work_dir> --out <out_dir>/cal_r1.json
+python ./scripts/aps.py calibrate --profile-json <out_dir>/style_profile.json --trial <trial.txt> --baseline <baseline.txt> --require-beat-baseline --work-dir <work_dir> --out <out_dir>/cal_r1.json
 ```
 
-### Phase 6 · 导出独立下游作家写作 Skill（Skill-as-Output）
+### Phase 6 · 导出独立作家 Skill 或下游工作室风格包
 
-将验证通过的 `style_profile.json` 编译为独立可安装的下游写作 Skill（内置零依赖单文件校准尺 `scripts/check_style.py`）：
+1. **导出可安装作家写作 Skill**（内置零依赖校准尺 `scripts/check_style.py`）：
 
 ```bash
 python ./scripts/aps.py export-skill <out_dir>/style_profile.json --out-dir ./my-author-writer --name my-author-writer --title "冷硬战术派写作风格"
+```
+
+2. **导出 `fanqie-novel-studio` 可插拔风格包**（生成 `设定/风格.md`、`参考/借用.md`、`设定/style_gate.json`）：
+
+```bash
+python ./scripts/aps.py export-pack <out_dir>/style_profile.json --format fanqie --out-dir <fanqie_book_dir> --title "靶向冷硬流"
+# 若目标目录已存在非空 风格.md 或 借用.md，需显式加 --force 才允许覆盖
 ```
 
 ---

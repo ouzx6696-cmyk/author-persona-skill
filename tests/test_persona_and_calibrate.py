@@ -125,6 +125,27 @@ class PersonaAndCalibrateTests(unittest.TestCase):
         self.assertEqual(res_copy["status"], "failed")
         self.assertTrue(res_copy["copy_check"]["is_copy_risk"])
 
+        # --require-beat-baseline fails cleanly when baseline is omitted OR tied/beaten (incl. b_dist == 0.0)
+        res_no_base = run_calibration(good_trial, self.style_profile, require_beat_baseline=True)
+        self.assertEqual(res_no_base["status"], "failed")
+        self.assertTrue(any("未提供有效" in r for r in res_no_base["reasons"]))
+
+        # Test losing against equal/tighter baseline
+        res_lost_base = run_calibration(
+            good_trial,
+            self.style_profile,
+            baseline_text=good_trial,
+            require_beat_baseline=True,
+        )
+        self.assertEqual(res_lost_base["status"], "failed")
+        self.assertIs(res_lost_base["stylometry_audit"]["converged_vs_baseline"], False)
+
+        # --single-scene does not split on internal '---' dividers & heading+'---' creates no 0-char ghost scene
+        single_with_div = f"{make_matching_trial_text()[:480]}\n---\n{make_matching_trial_text()[:480]}"
+        res_single = run_calibration(single_with_div, self.style_profile, single_scene=True)
+        self.assertEqual(res_single["scene_contract"]["scene_count"], 1)
+        self.assertTrue(res_single["scene_contract"]["passed"], res_single["scene_contract"])
+
 
 if __name__ == "__main__":
     unittest.main()

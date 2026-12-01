@@ -11,12 +11,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from aps_core.calibrate import run_calibration
 from aps_core.privacy import scan_public_json, scan_public_text
 from aps_core.renderer import build_artifacts
 from aps_core.sampler import extract_structural_skeletons
-from aps_core.skill_exporter import export_writer_skill
+from aps_core.skill_exporter import export_fanqie_style_pack, export_writer_skill
 from aps_core.slop_lint import analyze_slop, build_slop_baseline, lint_against_baseline
-from aps_core.stylometry import compare_to_author_fingerprint, extract_style_vector, hellinger_cosine_distance
+from aps_core.stylometry import (
+    build_author_stylometry_fingerprint,
+    compare_to_author_fingerprint,
+    extract_style_vector,
+    hellinger_cosine_distance,
+)
 from tests._fixtures import (
     AUTHOR_NAME,
     WORK_TITLE,
@@ -71,6 +77,13 @@ class StylometrySlopAndExportTests(unittest.TestCase):
         self.assertGreater(raw_slop["categories"]["translation_and_essay_slop"]["hits"], 0)
         self.assertGreater(raw_slop["categories"]["structural_symmetry_slop"]["hits"], 0)
         self.assertGreater(raw_slop["categories"]["abstract_moralizing_ending"]["hits"], 0)
+
+        # Quote-ended moralizing ending & second-order slop caught; 3-char protagonist name NOT false-flagged
+        q_slop = analyze_slop('他说道：“一切都不同了。”\n两人并不知道，更大的风暴即将拉开序幕。')
+        self.assertGreater(q_slop["categories"]["abstract_moralizing_ending"]["hits"], 0)
+        self.assertGreater(q_slop["categories"]["second_order_ai_slop"]["hits"], 0)
+        name_openers = analyze_slop("克莱恩推开木门。\n克莱恩走向壁炉。\n克莱恩拿起手杖。")
+        self.assertEqual(name_openers["categories"]["structural_symmetry_slop"]["hits"], 0)
 
         against_clean_author = lint_against_baseline(heavy, self.survey["slop_baseline"])
         self.assertEqual(against_clean_author["status"], "failed")
@@ -155,6 +168,16 @@ class StylometrySlopAndExportTests(unittest.TestCase):
             good_json = json.loads(p_good.stdout)
             self.assertEqual(good_json["status"], "passed")
 
+            # Verify check_style.py parity with aps_core.calibrate & attribution output
+            cal_good = run_calibration(make_matching_trial_text(), self.style_profile)
+            self.assertAlmostEqual(
+                good_json["stylometry_distance"],
+                cal_good["stylometry_audit"]["distance"],
+                places=3,
+            )
+            self.assertIn("top_overused", good_json)
+            self.assertIn("revision_directives", good_json)
+
             p_bad = subprocess.run(
                 [sys.executable, "-W", "error::SyntaxWarning", str(checker_py), str(bad_draft), "--json"],
                 cwd=str(iso_cwd),
@@ -167,6 +190,58 @@ class StylometrySlopAndExportTests(unittest.TestCase):
             bad_json = json.loads(p_bad.stdout)
             self.assertEqual(bad_json["status"], "failed")
             self.assertEqual(bad_json["slop_status"], "failed")
+            self.assertGreater(len(bad_json["slop_samples"]), 0)
+            self.assertGreater(len(bad_json["revision_directives"]), 0)
+
+            # Verify export_fanqie_style_pack & raw guard
+            pack_dir = tdir / "fanqie_pack"
+            pack_res = export_fanqie_style_pack(self.style_profile, pack_dir, display_title="冷硬战术派")
+            self.assertEqual(pack_res["status"], "exported")
+            self.assertTrue((pack_dir / "设定" / "风格.md").is_file())
+            self.assertTrue((pack_dir / "参考" / "借用.md").is_file())
+            gate = json.loads((pack_dir / "设定" / "style_gate.json").read_text(encoding="utf-8"))
+            self.assertEqual(gate["schema"], "aps-style-gate/v1")
+
+            raw_profile = {**self.style_profile, "meta": {**self.style_profile["meta"], "artifact_policy": "raw"}}
+            with self.assertRaises(ValueError):
+                export_writer_skill(raw_profile, tdir / "should_fail")
+
+            # Verify overwrite guard on export_fanqie_style_pack (without force raises, with force succeeds)
+            with self.assertRaises(ValueError):
+                export_fanqie_style_pack(self.style_profile, pack_dir, display_title="覆盖测试")
+            pack_forced = export_fanqie_style_pack(self.style_profile, pack_dir, display_title="覆盖成功", force=True)
+            self.assertEqual(pack_forced["status"], "exported")
+            self.assertIn("voiceprint_rules", gate)
+
+            # Verify check_style.py does not strip prose starting with "第1回他..." and decodes UTF-8-BOM + noise
+            bom_prose = iso_cwd / "bom.md"
+            bom_prose.write_text(
+                "\ufeff# 第一章 开端\nPS：求月票，本书每日稳定更新，请大家投票支持。\n"
+                + ("第1回他没有再解释，反手扣住窗框，借力翻上墙头。\n他压低帽檐。转身。拔刀。\n" * 8),
+                encoding="utf-8",
+            )
+            p_bom = subprocess.run(
+                [sys.executable, "-W", "error::SyntaxWarning", str(checker_py), str(bom_prose), "--json"],
+                cwd=str(iso_cwd),
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            bom_json = json.loads(p_bom.stdout)
+            self.assertIn("pure_han_dialogue_ratio", bom_json)
+            self.assertIn("threshold", bom_json["rhythm"][0])
+            # "第1回他没有再解释..." must NOT be deleted by _strip_headings, and PS noise must be filtered!
+            self.assertGreater(float(bom_json["rhythm"][0]["draft"].rstrip("字")), 5.0)
+            self.assertEqual(bom_json["slop_excess_hits"], 0)
+
+    def test_sparse_fw2_symmetric_block_weights_zero_distance(self):
+        sparse_seg = "他推开木门。院里风很冷。她拿起茶杯又放下。雨滴落在青石板上。" * 8
+        fp = build_author_stylometry_fingerprint(sparse_seg, [sparse_seg, sparse_seg, sparse_seg])
+        self.assertEqual(fp["self_distance_band"]["p90"], 0.0)
+        # Repeating identical sparse segment 15x must still measure exact 0.0000 distance
+        cmp_res = compare_to_author_fingerprint(sparse_seg * 15, fp)
+        self.assertEqual(cmp_res["distance"], 0.0)
 
 
 if __name__ == "__main__":

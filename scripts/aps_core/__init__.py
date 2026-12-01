@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Author Persona Skill v13.0.0 — Pure-stdlib Agent-Native core."""
+"""Author Persona Skill v13.1.0 — Pure-stdlib Agent-Native core."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
-VERSION = "13.0.0"
+VERSION = "13.1.0"
 SCHEMA_VERSION = "13.0"
 SURVEY_SCHEMA_VERSION = "13.0"
 

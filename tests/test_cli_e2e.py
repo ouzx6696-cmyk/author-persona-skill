@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""End-to-end CLI tests (v13.0 6-phase workflow, baseline/prev convergence, export-skill) & Skill hygiene."""
+"""End-to-end CLI tests (v13.1 6-phase workflow, export-pack, baseline convergence) & Skill hygiene."""
 from __future__ import annotations
 
 import json
@@ -155,6 +155,33 @@ class CliEndToEndTests(unittest.TestCase):
             self.assertEqual(exp_info["status"], "exported")
             self.assertTrue((skill_out / "SKILL.md").exists())
             self.assertTrue((skill_out / "scripts" / "check_style.py").exists())
+
+            # Phase 6b: export-pack --format fanqie (+ overwrite guard & --force)
+            pack_out = tdir / "fanqie_pack"
+            p6b = _run_aps(
+                "export-pack",
+                str(out_dir / "style_profile.json"),
+                "--format", "fanqie",
+                "--out-dir", str(pack_out),
+                "--title", "冷硬战术流",
+                "--json",
+                cwd=tdir,
+            )
+            self.assertEqual(p6b.returncode, 0, p6b.stderr)
+            self.assertTrue((pack_out / "设定" / "style_gate.json").exists())
+
+            p6b_dup = _run_aps(
+                "export-pack",
+                str(out_dir / "style_profile.json"),
+                "--format", "fanqie",
+                "--out-dir", str(pack_out),
+                cwd=tdir,
+            )
+            self.assertEqual(p6b_dup.returncode, 1)
+
+            # Invalid --limit on slice fails cleanly
+            p_bad_slice = _run_aps("slice", str(work_dir), "--limit", "0", cwd=tdir)
+            self.assertEqual(p_bad_slice.returncode, 1)
 
             # Negative CLI exit code on invalid profile
             bad_profile = work_dir / "bad_profile.json"
