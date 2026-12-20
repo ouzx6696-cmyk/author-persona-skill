@@ -9,6 +9,7 @@ description: >-
   craft techniques, build a writer persona, check style imitation fidelity, or package an author
   style into an installable writing skill or downstream style pack.
 compatibility: "Python 3.10+ (stdlib only)"
+license: LicenseRef-MITNC-1.0
 metadata:
   version: "13.1.0"
 ---

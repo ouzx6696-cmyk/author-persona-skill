@@ -1,5 +1,7 @@
 # Author Persona Skill (v13.1.0)
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 > Agent-Native 中文小说文风解构、法医级保真闭环与下游作家 Skill 编译器。
 
 `author-persona-skill` v13.1.0 将一部长篇小说从**“印象流点评”**彻底重构为**100% 纯 Python ≥ 3.10 标准库（零第三方依赖）**支撑的六阶段工程流水线：客观计量测绘 → 可审计分层精读 → 结构化脱敏建模 → 防传话自检渲染 → Critic-Refiner 收敛校准 → 编译导出为独立可安装的下游作家写作 Skill 或可插拔风格包。
@@ -130,3 +132,9 @@ author-persona-skill/
 python -W error::SyntaxWarning -m compileall -q scripts tests
 python -W error::SyntaxWarning -m unittest discover -s tests -t . -v
 ```
+
+---
+
+## 许可证
+
+本项目自 2026-12-20 起按 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE) 提供。该许可证属于 **source-available（源代码可用）** 许可证，而非 OSI 认可的开源许可证；此前已发布的版本仍按其发布时随附的许可证提供。
